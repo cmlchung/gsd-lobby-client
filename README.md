@@ -9,8 +9,12 @@ When a room is full and all players ready up, GSD Lobby automatically configures
 ## Setup
 
 1. Download and unzip the latest **Play!** emulator (with online play support) from [this page](https://github.com/cmlchung/Play-/releases).
-2. Download and extract `GSDLobby.exe` from the [Releases](../../releases) page.
-3. Place `GSDLobby.exe` in the **same folder as `Play.exe`**.
+2. Launch `Play.exe` once and close it. This creates the `Play Data Files` folder under your `Documents` directory.
+3. Press `Win + R`, paste `shell:personal\Play Data Files\arcaderoms`, and press **Enter** to open the folder. Place the following game files inside:
+   - `gundzaft2.zip`
+   - `gundzaft2\gsd1dvd0.chd`
+4. Download and extract `GSDLobby.exe` from the [Releases](../../releases) page.
+5. Place `GSDLobby.exe` in the **same folder as `Play.exe`**.
 
 ---
 
