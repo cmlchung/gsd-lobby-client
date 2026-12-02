@@ -1,0 +1,413 @@
+import json
+import ctypes
+from ctypes import wintypes
+import ipaddress
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from tkinter import messagebox
+import xml.etree.ElementTree as ET
+
+import socketio
+
+APP_VERSION = "1.0.0"
+
+
+def resource_path(relative_path: str) -> str:
+    base = getattr(sys, "_MEIPASS", os.path.abspath("."))
+    return os.path.join(base, relative_path)
+
+
+def load_build_config() -> tuple[str, str]:
+    cfg_path = resource_path("build_config.json")
+    data = {}
+    if os.path.isfile(cfg_path):
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+    server_url = data.get("SERVER_URL") or os.environ.get("SERVER_URL", "")
+    lobby_secret = data.get("LOBBY_SECRET") or os.environ.get("LOBBY_SECRET", "")
+
+    if not server_url or not lobby_secret:
+        raise RuntimeError("Missing SERVER_URL or LOBBY_SECRET configuration.")
+
+    return server_url, lobby_secret
+
+
+SERVER_URL, LOBBY_SECRET = load_build_config()
+
+
+def get_documents_dir() -> str:
+    if os.name == "nt":
+        buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
+        # CSIDL_PERSONAL (5) resolves the actual Documents path, including OneDrive
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:
+            return buf.value
+    return os.path.join(os.path.expanduser("~"), "Documents")
+
+
+PLAY_DATA_DIR = os.path.join(get_documents_dir(), "Play Data Files")
+CONFIG_XML = os.path.join(PLAY_DATA_DIR, "config.xml")
+BACKUPRAM_DEST = os.path.join(PLAY_DATA_DIR, "arcadesaves", "gundzaft2.backupram")
+
+# Same directory as the .exe (or script)
+APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.abspath(".")
+PLAY_EXE = os.path.join(APP_DIR, "Play.exe")
+
+
+def validate_ip_or_ip_port(entry: str):
+    try:
+        ipaddress.ip_address(entry)
+        return
+    except ValueError:
+        pass
+
+    if ":" not in entry:
+        raise ValueError(f"Invalid IP or IP:Port: {entry}")
+
+    ip_part, port_part = entry.rsplit(":", 1)
+    ipaddress.ip_address(ip_part.strip("[]"))
+    if not port_part.isdigit():
+        raise ValueError(f"Invalid port: {port_part}")
+    port = int(port_part)
+    if not (1 <= port <= 65535):
+        raise ValueError(f"Invalid port: {port_part}")
+
+
+def validate_targets(targets: str):
+    if not isinstance(targets, str) or not targets:
+        raise ValueError("Invalid targets: empty")
+    for entry in targets.split(","):
+        validate_ip_or_ip_port(entry)
+
+
+def copy_backupram(slot: int):
+    if type(slot) is not int or slot not in (1, 2, 3, 4):
+        raise ValueError(f"Invalid slot: {slot}")
+    src = resource_path(os.path.join("backupram", f"gundzaft2.backupram.p{slot}"))
+    if not os.path.exists(src):
+        raise FileNotFoundError(f"Missing backupram file: {src}")
+    os.makedirs(os.path.dirname(BACKUPRAM_DEST), exist_ok=True)
+    shutil.copy2(src, BACKUPRAM_DEST)
+
+
+def set_preference(root: ET.Element, name: str, pref_type: str, value: str):
+    pref = root.find(f"./Preference[@Name='{name}']")
+    if pref is not None:
+        pref.set("Type", pref_type)
+        pref.set("Value", value)
+    else:
+        ET.SubElement(
+            root,
+            "Preference",
+            {
+                "Name": name,
+                "Type": pref_type,
+                "Value": value,
+            },
+        )
+
+
+def update_config_xml(targets: str):
+    if os.path.exists(CONFIG_XML):
+        tree = ET.parse(CONFIG_XML)
+        root = tree.getroot()
+    else:
+        os.makedirs(os.path.dirname(CONFIG_XML), exist_ok=True)
+        root = ET.Element("Config")
+        tree = ET.ElementTree(root)
+
+    set_preference(root, "ps2.arcade.ethernet.target", "string", targets)
+    set_preference(root, "ui.pausewhenfocuslost", "boolean", "false")
+
+    ET.indent(tree, space="\t")
+    tree.write(CONFIG_XML, encoding="utf-8", xml_declaration=False)
+
+
+def launch_play(slot: int, targets: str):
+    if not os.path.isfile(PLAY_EXE):
+        raise FileNotFoundError(f"Play.exe not found in:\n{APP_DIR}")
+    validate_targets(targets)
+    copy_backupram(slot)
+    update_config_xml(targets)
+    subprocess.Popen(
+        [PLAY_EXE, "--arcade", "gundzaft2"],
+        cwd=APP_DIR,
+    )
+
+
+class LobbyApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title(f"GSD Lobby v{APP_VERSION}")
+        self.root.geometry("540x490")
+        self.root.resizable(False, False)
+
+        self.sio = socketio.Client(reconnection=True)
+        self.current_room = None
+        self.rooms_data = []
+
+        self._build_ui()
+        self._bind_socket_events()
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def _build_ui(self):
+        # --- Player / Connection Frame ---
+        cfg = tk.LabelFrame(self.root, text="Player", padx=8, pady=6)
+        cfg.pack(fill="x", padx=10, pady=(10, 5))
+
+        self.name_var = tk.StringVar(value="Player")
+        self.ip_var = tk.StringVar(value="")
+
+        tk.Label(cfg, text="Name:").grid(row=0, column=0, sticky="w")
+        self.name_entry = tk.Entry(cfg, textvariable=self.name_var, width=42)
+        self.name_entry.grid(row=0, column=1, padx=4, pady=2)
+
+        tk.Label(cfg, text="Your IP:").grid(row=1, column=0, sticky="w")
+        self.ip_entry = tk.Entry(cfg, textvariable=self.ip_var, width=42)
+        self.ip_entry.grid(row=1, column=1, padx=4, pady=2)
+        tk.Label(cfg, text="(blank = auto)", fg="gray").grid(row=1, column=2, sticky="w")
+
+        self.conn_btn = tk.Button(cfg, text="Connect", command=self.toggle_connect)
+        self.conn_btn.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+
+        # --- Rooms Frame ---
+        rm = tk.LabelFrame(self.root, text="Lobby Rooms", padx=8, pady=6)
+        rm.pack(fill="both", expand=True, padx=10, pady=5)
+
+        self.rooms_list = tk.Listbox(rm, height=8, font=("Consolas", 10))
+        self.rooms_list.pack(fill="x", pady=(0, 6))
+        self.rooms_list.bind("<<ListboxSelect>>", self.on_select_room)
+
+        join_bar = tk.Frame(rm)
+        join_bar.pack(fill="x", pady=2)
+        tk.Label(join_bar, text="Room:").pack(side="left")
+        self.room_var = tk.StringVar(value="Room 1")
+        tk.Entry(join_bar, textvariable=self.room_var, width=16).pack(side="left", padx=4)
+
+        tk.Label(join_bar, text="Players:").pack(side="left", padx=(4, 0))
+        self.max_players_var = tk.StringVar(value="4")
+        self.max_players_menu = tk.OptionMenu(join_bar, self.max_players_var, "2", "3", "4")
+        self.max_players_menu.config(width=2)
+        self.max_players_menu.pack(side="left", padx=2)
+
+        self.join_btn = tk.Button(join_bar, text="Join / Create", command=self.join_room, state="disabled")
+        self.join_btn.pack(side="left", padx=2)
+        self.leave_btn = tk.Button(join_bar, text="Leave", command=self.leave_room, state="disabled")
+        self.leave_btn.pack(side="left", padx=2)
+
+        # --- Current Room Details ---
+        self.players_label = tk.Label(
+            rm, text="Not in a room.", justify="left", anchor="nw", font=("Consolas", 10)
+        )
+        self.players_label.pack(fill="both", expand=True, pady=(8, 4))
+
+        self.ready_btn = tk.Button(
+            rm, text="WAITING FOR PLAYERS...", height=2, bg="#cccccc", fg="#666666",
+            font=("Segoe UI", 10, "bold"), command=self.toggle_ready, state="disabled"
+        )
+        self.ready_btn.pack(fill="x", pady=(2, 0))
+
+        # --- Status Bar ---
+        status_bar = tk.Frame(self.root, relief="sunken", bd=1)
+        status_bar.pack(fill="x", side="bottom")
+
+        self.status_var = tk.StringVar(value="Disconnected")
+        tk.Label(status_bar, textvariable=self.status_var, anchor="w").pack(
+            side="left", fill="x", expand=True, padx=4
+        )
+
+        self.online_var = tk.StringVar(value="")
+        tk.Label(status_bar, textvariable=self.online_var, anchor="e").pack(
+            side="right", padx=6
+        )
+
+    def _bind_socket_events(self):
+        @self.sio.event
+        def connect():
+            self.root.after(0, self._on_connected)
+
+        @self.sio.event
+        def disconnect():
+            self.root.after(0, self._on_disconnected)
+
+        @self.sio.on("rooms_update")
+        def on_rooms_update(data):
+            self.root.after(0, lambda: self._update_rooms_ui(data))
+
+        @self.sio.on("online_count")
+        def on_online_count(count):
+            if type(count) is int and count >= 0:
+                self.root.after(0, lambda: self.online_var.set(f"Online: {count}"))
+
+        @self.sio.on("joined_room")
+        def on_joined(data):
+            self.root.after(0, lambda: self._on_joined_room(data["roomId"]))
+
+        @self.sio.on("left_room")
+        def on_left():
+            self.root.after(0, self._on_left_room)
+
+        @self.sio.on("error_msg")
+        def on_error(msg):
+            self.root.after(0, lambda: messagebox.showwarning("Lobby", msg))
+
+        @self.sio.on("launch_game")
+        def on_launch(data):
+            self.root.after(0, lambda: self._handle_launch(data))
+
+    def toggle_connect(self):
+        if self.sio.connected:
+            self.sio.disconnect()
+            return
+
+        ip_val = self.ip_var.get().strip()
+        if ip_val:
+            try:
+                validate_ip_or_ip_port(ip_val)
+            except ValueError:
+                messagebox.showwarning(
+                    "Invalid IP",
+                    "Enter a valid IP or IP:Port, or leave it blank.",
+                )
+                return
+
+        self.status_var.set("Connecting...")
+        self.conn_btn.config(state="disabled")
+
+        def _connect():
+            try:
+                self.sio.connect(
+                    SERVER_URL,
+                    auth={"token": LOBBY_SECRET, "version": APP_VERSION},
+                    transports=["websocket", "polling"],
+                )
+            except Exception as e:
+                self.root.after(0, lambda: self._connect_failed(str(e)))
+
+        threading.Thread(target=_connect, daemon=True).start()
+
+    def _connect_failed(self, err: str):
+        self.status_var.set("Connection failed")
+        self.conn_btn.config(state="normal", text="Connect")
+        messagebox.showerror("Connection Error", err)
+
+    def _on_connected(self):
+        self.status_var.set("Connected")
+        self.conn_btn.config(state="normal", text="Disconnect")
+        self.name_entry.config(state="disabled")
+        self.ip_entry.config(state="disabled")
+        self.join_btn.config(state="normal")
+
+    def _on_disconnected(self):
+        self.current_room = None
+        self.status_var.set("Disconnected")
+        self.online_var.set("")
+        self.conn_btn.config(state="normal", text="Connect")
+        self.name_entry.config(state="normal")
+        self.ip_entry.config(state="normal")
+        self.join_btn.config(state="disabled")
+        self.leave_btn.config(state="disabled")
+        self.ready_btn.config(
+            state="disabled", text="WAITING FOR PLAYERS...", bg="#cccccc", fg="#666666"
+        )
+        self.players_label.config(text="Not in a room.")
+        self.rooms_list.delete(0, tk.END)
+
+    def on_select_room(self, _event):
+        sel = self.rooms_list.curselection()
+        if sel and sel[0] < len(self.rooms_data):
+            room = self.rooms_data[sel[0]]
+            self.room_var.set(room["id"])
+            self.max_players_var.set(str(room.get("maxPlayers", 4)))
+
+    def join_room(self):
+        self.sio.emit(
+            "join_room",
+            {
+                "roomId": self.room_var.get().strip(),
+                "name": self.name_var.get().strip() or "Player",
+                "ip": self.ip_var.get().strip(),
+                "maxPlayers": int(self.max_players_var.get()),
+            },
+        )
+
+    def leave_room(self):
+        self.sio.emit("leave_room")
+
+    def toggle_ready(self):
+        if not os.path.isfile(PLAY_EXE):
+            messagebox.showwarning("Missing Play.exe", f"Play.exe was not found in:\n{APP_DIR}")
+            return
+        self.sio.emit("toggle_ready")
+
+    def _on_joined_room(self, room_id: str):
+        self.current_room = room_id
+        self.leave_btn.config(state="normal")
+        self.status_var.set(f"Joined room: {room_id}")
+
+    def _on_left_room(self):
+        self.current_room = None
+        self.leave_btn.config(state="disabled")
+        self.ready_btn.config(
+            state="disabled", text="WAITING FOR PLAYERS...", bg="#cccccc", fg="#666666"
+        )
+        self.players_label.config(text="Not in a room.")
+        self.status_var.set("Connected")
+
+    def _update_rooms_ui(self, data):
+        self.rooms_data = data
+        self.rooms_list.delete(0, tk.END)
+
+        active_room = None
+        for r in data:
+            max_p = r.get("maxPlayers", 4)
+            self.rooms_list.insert(tk.END, f"{r['id']}  ({r['count']}/{max_p})")
+            if r["id"] == self.current_room:
+                active_room = r
+
+        if active_room:
+            max_p = active_room.get("maxPlayers", 4)
+            lines = [f"Room: {active_room['id']} ({active_room['count']}/{max_p})"]
+            for p in active_room["players"]:
+                state = "READY" if p["ready"] else "..."
+                lines.append(f"  P{p['slot']}: {p['name']} [{state}]")
+            self.players_label.config(text="\n".join(lines))
+
+            if active_room["count"] == max_p:
+                self.ready_btn.config(state="normal", text="READY", bg="#2e7d32", fg="white")
+            else:
+                self.ready_btn.config(
+                    state="disabled",
+                    text=f"WAITING FOR PLAYERS ({active_room['count']}/{max_p})...",
+                    bg="#cccccc",
+                    fg="#666666",
+                )
+        elif self.current_room is not None:
+            self._on_left_room()
+
+    def _handle_launch(self, data):
+        try:
+            if not isinstance(data, dict):
+                raise ValueError("Malformed launch payload")
+            slot = data["slot"]
+            targets = data["targets"]
+            self.status_var.set(f"Launching as P{slot} -> {targets}")
+            launch_play(slot, targets)
+        except Exception as e:
+            messagebox.showerror("Launch Failed", str(e))
+            self.status_var.set("Launch failed")
+
+    def on_close(self):
+        if self.sio.connected:
+            self.sio.disconnect()
+        self.root.destroy()
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    LobbyApp(root)
+    root.mainloop()
