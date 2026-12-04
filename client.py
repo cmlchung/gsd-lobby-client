@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 import socketio
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 
 def resource_path(relative_path: str) -> str:
@@ -52,10 +52,23 @@ def get_documents_dir() -> str:
 PLAY_DATA_DIR = os.path.join(get_documents_dir(), "Play Data Files")
 CONFIG_XML = os.path.join(PLAY_DATA_DIR, "config.xml")
 BACKUPRAM_DEST = os.path.join(PLAY_DATA_DIR, "arcadesaves", "gundzaft2.backupram")
+ARCADE_ROMS_DIR = os.path.join(PLAY_DATA_DIR, "arcaderoms")
+REQUIRED_ROM_FILES = (
+    "gundzaft2.zip",
+    os.path.join("gundzaft2", "gsd1dvd0.chd"),
+)
 
 # Same directory as the .exe (or script)
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.abspath(".")
 PLAY_EXE = os.path.join(APP_DIR, "Play.exe")
+
+
+def get_missing_rom_files() -> list[str]:
+    return [
+        rel_path
+        for rel_path in REQUIRED_ROM_FILES
+        if not os.path.isfile(os.path.join(ARCADE_ROMS_DIR, rel_path))
+    ]
 
 
 def validate_ip_or_ip_port(entry: str):
@@ -128,8 +141,6 @@ def update_config_xml(targets: str):
 
 
 def launch_play(slot: int, targets: str):
-    if not os.path.isfile(PLAY_EXE):
-        raise FileNotFoundError(f"Play.exe not found in:\n{APP_DIR}")
     validate_targets(targets)
     copy_backupram(slot)
     update_config_xml(targets)
@@ -264,6 +275,19 @@ class LobbyApp:
             self.sio.disconnect()
             return
 
+        if not os.path.isfile(PLAY_EXE):
+            messagebox.showwarning("Missing Play.exe", f"Play.exe was not found in:\n{APP_DIR}")
+            return
+
+        missing_roms = get_missing_rom_files()
+        if missing_roms:
+            missing_list = "\n".join(f"- {f}" for f in missing_roms)
+            messagebox.showwarning(
+                "Missing Game Files",
+                f"The following required files were not found in:\n{ARCADE_ROMS_DIR}\n\n{missing_list}",
+            )
+            return
+
         ip_val = self.ip_var.get().strip()
         if ip_val:
             try:
@@ -339,9 +363,6 @@ class LobbyApp:
         self.sio.emit("leave_room")
 
     def toggle_ready(self):
-        if not os.path.isfile(PLAY_EXE):
-            messagebox.showwarning("Missing Play.exe", f"Play.exe was not found in:\n{APP_DIR}")
-            return
         self.sio.emit("toggle_ready")
 
     def _on_joined_room(self, room_id: str):
