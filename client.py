@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 import socketio
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 
 
 def resource_path(relative_path: str) -> str:
@@ -97,10 +97,12 @@ def validate_targets(targets: str):
         validate_ip_or_ip_port(entry)
 
 
-def copy_backupram(slot: int):
-    if type(slot) is not int or slot not in (1, 2, 3, 4):
-        raise ValueError(f"Invalid slot: {slot}")
-    src = resource_path(os.path.join("backupram", f"gundzaft2.backupram.p{slot}"))
+def copy_backupram(slot: int, room_size: int):
+    if type(room_size) is not int or room_size not in (2, 3, 4):
+        raise ValueError(f"Invalid room size: {room_size}")
+    if type(slot) is not int or not (1 <= slot <= room_size):
+        raise ValueError(f"Invalid slot {slot} for {room_size}p room")
+    src = resource_path(os.path.join("backupram", f"{room_size}p", f"gundzaft2.backupram.p{slot}"))
     if not os.path.exists(src):
         raise FileNotFoundError(f"Missing backupram file: {src}")
     os.makedirs(os.path.dirname(BACKUPRAM_DEST), exist_ok=True)
@@ -140,9 +142,11 @@ def update_config_xml(targets: str):
     tree.write(CONFIG_XML, encoding="utf-8", xml_declaration=False)
 
 
-def launch_play(slot: int, targets: str):
+def launch_play(slot: int, targets: str, room_size: int | None = None):
     validate_targets(targets)
-    copy_backupram(slot)
+    if room_size is None:
+        room_size = len(targets.split(",")) + 1
+    copy_backupram(slot, room_size)
     update_config_xml(targets)
     subprocess.Popen(
         [PLAY_EXE, "--arcade", "gundzaft2"],
@@ -416,8 +420,13 @@ class LobbyApp:
                 raise ValueError("Malformed launch payload")
             slot = data["slot"]
             targets = data["targets"]
+            room_size = data.get("maxPlayers")
+            if room_size is None:
+                active_room = next((r for r in self.rooms_data if r["id"] == self.current_room), None)
+                if active_room is not None:
+                    room_size = active_room.get("maxPlayers")
             self.status_var.set(f"Launching as P{slot} -> {targets}")
-            launch_play(slot, targets)
+            launch_play(slot, targets, room_size)
         except Exception as e:
             messagebox.showerror("Launch Failed", str(e))
             self.status_var.set("Launch failed")
