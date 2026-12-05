@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 import socketio
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 
 
 def resource_path(relative_path: str) -> str:
@@ -69,6 +69,53 @@ def get_missing_rom_files() -> list[str]:
         for rel_path in REQUIRED_ROM_FILES
         if not os.path.isfile(os.path.join(ARCADE_ROMS_DIR, rel_path))
     ]
+
+
+def get_play_version(exe_path: str = PLAY_EXE) -> str:
+    if os.name != "nt" or not os.path.isfile(exe_path):
+        return "unknown"
+    try:
+        ver_dll = ctypes.WinDLL("version", use_last_error=True)
+        ver_dll.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+        ver_dll.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+        ver_dll.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID]
+        ver_dll.GetFileVersionInfoW.restype = wintypes.BOOL
+        ver_dll.VerQueryValueW.argtypes = [
+            wintypes.LPCVOID,
+            wintypes.LPCWSTR,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.UINT),
+        ]
+        ver_dll.VerQueryValueW.restype = wintypes.BOOL
+
+        size = ver_dll.GetFileVersionInfoSizeW(exe_path, None)
+        if not size:
+            return "unknown"
+        buf = ctypes.create_string_buffer(size)
+        if not ver_dll.GetFileVersionInfoW(exe_path, 0, size, buf):
+            return "unknown"
+
+        trans_ptr = ctypes.c_void_p()
+        trans_len = wintypes.UINT()
+        lang_cp = "040904b0"
+        if (
+            ver_dll.VerQueryValueW(buf, r"\VarFileInfo\Translation", ctypes.byref(trans_ptr), ctypes.byref(trans_len))
+            and trans_len.value >= 4
+        ):
+            lang, cp = ctypes.cast(trans_ptr, ctypes.POINTER(wintypes.WORD * 2)).contents
+            lang_cp = f"{lang:04x}{cp:04x}"
+
+        for field in ("ProductVersion", "FileVersion"):
+            val_ptr = ctypes.c_void_p()
+            val_len = wintypes.UINT()
+            sub_block = f"\\StringFileInfo\\{lang_cp}\\{field}"
+            if ver_dll.VerQueryValueW(buf, sub_block, ctypes.byref(val_ptr), ctypes.byref(val_len)) and val_len.value:
+                ver = ctypes.wstring_at(val_ptr).strip()
+                if ver:
+                    return ver
+    except Exception:
+        pass
+    return "unknown"
 
 
 def validate_ip_or_ip_port(entry: str):
@@ -158,12 +205,13 @@ class LobbyApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(f"GSD Lobby v{APP_VERSION}")
-        self.root.geometry("540x490")
+        self.root.geometry("540x515")
         self.root.resizable(False, False)
 
         self.sio = socketio.Client(reconnection=True)
         self.current_room = None
         self.rooms_data = []
+        self.play_version = get_play_version()
 
         self._build_ui()
         self._bind_socket_events()
@@ -186,8 +234,14 @@ class LobbyApp:
         self.ip_entry.grid(row=1, column=1, padx=4, pady=2)
         tk.Label(cfg, text="(blank = auto)", fg="gray").grid(row=1, column=2, sticky="w")
 
+        self.play_ver_var = tk.StringVar(value=self.play_version)
+        tk.Label(cfg, text="Play!:").grid(row=2, column=0, sticky="w")
+        tk.Label(cfg, textvariable=self.play_ver_var, anchor="w", font=("Consolas", 9)).grid(
+            row=2, column=1, columnspan=2, sticky="w", padx=4, pady=2
+        )
+
         self.conn_btn = tk.Button(cfg, text="Connect", command=self.toggle_connect)
-        self.conn_btn.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+        self.conn_btn.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 2))
 
         # --- Rooms Frame ---
         rm = tk.LabelFrame(self.root, text="Lobby Rooms", padx=8, pady=6)
@@ -283,6 +337,9 @@ class LobbyApp:
             messagebox.showwarning("Missing Play.exe", f"Play.exe was not found in:\n{APP_DIR}")
             return
 
+        self.play_version = get_play_version()
+        self.play_ver_var.set(self.play_version)
+
         missing_roms = get_missing_rom_files()
         if missing_roms:
             missing_list = "\n".join(f"- {f}" for f in missing_roms)
@@ -310,7 +367,7 @@ class LobbyApp:
             try:
                 self.sio.connect(
                     SERVER_URL,
-                    auth={"token": LOBBY_SECRET, "version": APP_VERSION},
+                    auth={"token": LOBBY_SECRET, "version": APP_VERSION, "playVersion": self.play_version},
                     transports=["websocket", "polling"],
                 )
             except Exception as e:
@@ -353,6 +410,8 @@ class LobbyApp:
             self.max_players_var.set(str(room.get("maxPlayers", 4)))
 
     def join_room(self):
+        self.play_version = get_play_version()
+        self.play_ver_var.set(self.play_version)
         self.sio.emit(
             "join_room",
             {
@@ -360,6 +419,7 @@ class LobbyApp:
                 "name": self.name_var.get().strip() or "Player",
                 "ip": self.ip_var.get().strip(),
                 "maxPlayers": int(self.max_players_var.get()),
+                "playVersion": self.play_version,
             },
         )
 
@@ -390,13 +450,15 @@ class LobbyApp:
         active_room = None
         for r in data:
             max_p = r.get("maxPlayers", 4)
-            self.rooms_list.insert(tk.END, f"{r['id']}  ({r['count']}/{max_p})")
+            play_ver = r.get("playVersion") or "unknown"
+            self.rooms_list.insert(tk.END, f"{r['id']}  ({r['count']}/{max_p})  [Play! {play_ver}]")
             if r["id"] == self.current_room:
                 active_room = r
 
         if active_room:
             max_p = active_room.get("maxPlayers", 4)
-            lines = [f"Room: {active_room['id']} ({active_room['count']}/{max_p})"]
+            play_ver = active_room.get("playVersion") or "unknown"
+            lines = [f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [Play! {play_ver}]"]
             for p in active_room["players"]:
                 state = "READY" if p["ready"] else "..."
                 lines.append(f"  P{p['slot']}: {p['name']} [{state}]")
