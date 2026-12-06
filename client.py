@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 import socketio
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 
 
 def resource_path(relative_path: str) -> str:
@@ -205,13 +205,14 @@ class LobbyApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(f"GSD Lobby v{APP_VERSION}")
-        self.root.geometry("540x515")
+        self.root.geometry("560x515")
         self.root.resizable(False, False)
 
         self.sio = socketio.Client(reconnection=True)
         self.current_room = None
         self.rooms_data = []
         self.play_version = get_play_version()
+        self._last_connect_error = None
 
         self._build_ui()
         self._bind_socket_events()
@@ -255,13 +256,17 @@ class LobbyApp:
         join_bar.pack(fill="x", pady=2)
         tk.Label(join_bar, text="Room:").pack(side="left")
         self.room_var = tk.StringVar(value="Room 1")
-        tk.Entry(join_bar, textvariable=self.room_var, width=16).pack(side="left", padx=4)
+        tk.Entry(join_bar, textvariable=self.room_var, width=12).pack(side="left", padx=4)
 
         tk.Label(join_bar, text="Players:").pack(side="left", padx=(4, 0))
         self.max_players_var = tk.StringVar(value="4")
         self.max_players_menu = tk.OptionMenu(join_bar, self.max_players_var, "2", "3", "4")
         self.max_players_menu.config(width=2)
         self.max_players_menu.pack(side="left", padx=2)
+
+        self.use_relay_var = tk.BooleanVar(value=True)
+        self.relay_check = tk.Checkbutton(join_bar, text="Relay", variable=self.use_relay_var)
+        self.relay_check.pack(side="left", padx=(4, 2))
 
         self.join_btn = tk.Button(join_bar, text="Join / Create", command=self.join_room, state="disabled")
         self.join_btn.pack(side="left", padx=2)
@@ -297,11 +302,25 @@ class LobbyApp:
     def _bind_socket_events(self):
         @self.sio.event
         def connect():
+            self._last_connect_error = None
             self.root.after(0, self._on_connected)
+
+        @self.sio.event
+        def connect_error(data):
+            if isinstance(data, dict) and data.get("message"):
+                self._last_connect_error = str(data["message"])
+            elif data:
+                self._last_connect_error = str(data)
 
         @self.sio.event
         def disconnect():
             self.root.after(0, self._on_disconnected)
+
+        @self.sio.on("server_info")
+        def on_server_info(info):
+            if isinstance(info, dict):
+                relay_avail = bool(info.get("relayAvailable", False))
+                self.root.after(0, lambda: self._apply_server_info(relay_avail))
 
         @self.sio.on("rooms_update")
         def on_rooms_update(data):
@@ -364,6 +383,7 @@ class LobbyApp:
         self.conn_btn.config(state="disabled")
 
         def _connect():
+            self._last_connect_error = None
             try:
                 self.sio.connect(
                     SERVER_URL,
@@ -371,7 +391,8 @@ class LobbyApp:
                     transports=["websocket", "polling"],
                 )
             except Exception as e:
-                self.root.after(0, lambda: self._connect_failed(str(e)))
+                err_msg = self._last_connect_error or str(e)
+                self.root.after(0, lambda msg=err_msg: self._connect_failed(msg))
 
         threading.Thread(target=_connect, daemon=True).start()
 
@@ -402,12 +423,20 @@ class LobbyApp:
         self.players_label.config(text="Not in a room.")
         self.rooms_list.delete(0, tk.END)
 
+    def _apply_server_info(self, relay_available: bool):
+        if relay_available:
+            self.relay_check.config(state="normal")
+        else:
+            self.use_relay_var.set(False)
+            self.relay_check.config(state="disabled")
+
     def on_select_room(self, _event):
         sel = self.rooms_list.curselection()
         if sel and sel[0] < len(self.rooms_data):
             room = self.rooms_data[sel[0]]
             self.room_var.set(room["id"])
             self.max_players_var.set(str(room.get("maxPlayers", 4)))
+            self.use_relay_var.set(bool(room.get("useRelay", True)))
 
     def join_room(self):
         self.play_version = get_play_version()
@@ -420,6 +449,7 @@ class LobbyApp:
                 "ip": self.ip_var.get().strip(),
                 "maxPlayers": int(self.max_players_var.get()),
                 "playVersion": self.play_version,
+                "useRelay": self.use_relay_var.get(),
             },
         )
 
@@ -451,14 +481,16 @@ class LobbyApp:
         for r in data:
             max_p = r.get("maxPlayers", 4)
             play_ver = r.get("playVersion") or "unknown"
-            self.rooms_list.insert(tk.END, f"{r['id']}  ({r['count']}/{max_p})  [Play! {play_ver}]")
+            mode = "Relay" if r.get("useRelay") else "P2P"
+            self.rooms_list.insert(tk.END, f"{r['id']}  ({r['count']}/{max_p})  [{mode}]  [Play! {play_ver}]")
             if r["id"] == self.current_room:
                 active_room = r
 
         if active_room:
             max_p = active_room.get("maxPlayers", 4)
             play_ver = active_room.get("playVersion") or "unknown"
-            lines = [f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [Play! {play_ver}]"]
+            mode = "Relay" if active_room.get("useRelay") else "P2P"
+            lines = [f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [{mode}]  [Play! {play_ver}]"]
             for p in active_room["players"]:
                 state = "READY" if p["ready"] else "..."
                 lines.append(f"  P{p['slot']}: {p['name']} [{state}]")
