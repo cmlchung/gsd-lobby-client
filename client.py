@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 import socketio
 
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 
 
 def resource_path(relative_path: str) -> str:
@@ -51,24 +51,40 @@ def get_documents_dir() -> str:
 
 PLAY_DATA_DIR = os.path.join(get_documents_dir(), "Play Data Files")
 CONFIG_XML = os.path.join(PLAY_DATA_DIR, "config.xml")
-BACKUPRAM_DEST = os.path.join(PLAY_DATA_DIR, "arcadesaves", "gundzaft2.backupram")
+ARCADE_SAVES_DIR = os.path.join(PLAY_DATA_DIR, "arcadesaves")
 ARCADE_ROMS_DIR = os.path.join(PLAY_DATA_DIR, "arcaderoms")
-REQUIRED_ROM_FILES = (
-    "gundzaft2.zip",
-    os.path.join("gundzaft2", "gsd1dvd0.chd"),
-)
+SUPPORTED_GAMES = ("gundzaft2", "gundzaft2p")
+DEFAULT_GAME = "gundzaft2"
 
 # Same directory as the .exe (or script)
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.abspath(".")
 PLAY_EXE = os.path.join(APP_DIR, "Play.exe")
 
 
-def get_missing_rom_files() -> list[str]:
+def validate_game_id(game_id: str) -> str:
+    if not isinstance(game_id, str) or game_id not in SUPPORTED_GAMES:
+        raise ValueError(f"Unsupported game: {game_id}")
+    return game_id
+
+
+def get_required_rom_files(game_id: str) -> tuple[str, ...]:
+    validate_game_id(game_id)
+    return (
+        f"{game_id}.zip",
+        os.path.join(game_id, "gsd1dvd0.chd"),
+    )
+
+
+def get_missing_rom_files(game_id: str) -> list[str]:
     return [
         rel_path
-        for rel_path in REQUIRED_ROM_FILES
+        for rel_path in get_required_rom_files(game_id)
         if not os.path.isfile(os.path.join(ARCADE_ROMS_DIR, rel_path))
     ]
+
+
+def get_installed_games() -> list[str]:
+    return [game_id for game_id in SUPPORTED_GAMES if not get_missing_rom_files(game_id)]
 
 
 def get_play_version(exe_path: str = PLAY_EXE) -> str:
@@ -144,16 +160,20 @@ def validate_targets(targets: str):
         validate_ip_or_ip_port(entry)
 
 
-def copy_backupram(slot: int, room_size: int):
+def copy_backupram(slot: int, room_size: int, game_id: str = DEFAULT_GAME):
+    validate_game_id(game_id)
     if type(room_size) is not int or room_size not in (2, 3, 4):
         raise ValueError(f"Invalid room size: {room_size}")
     if type(slot) is not int or not (1 <= slot <= room_size):
         raise ValueError(f"Invalid slot {slot} for {room_size}p room")
-    src = resource_path(os.path.join("backupram", f"{room_size}p", f"gundzaft2.backupram.p{slot}"))
+    src = resource_path(os.path.join("backupram", f"{room_size}p", f"{game_id}.backupram.p{slot}"))
+    if not os.path.exists(src) and game_id != DEFAULT_GAME:
+        src = resource_path(os.path.join("backupram", f"{room_size}p", f"{DEFAULT_GAME}.backupram.p{slot}"))
     if not os.path.exists(src):
         raise FileNotFoundError(f"Missing backupram file: {src}")
-    os.makedirs(os.path.dirname(BACKUPRAM_DEST), exist_ok=True)
-    shutil.copy2(src, BACKUPRAM_DEST)
+    dest = os.path.join(ARCADE_SAVES_DIR, f"{game_id}.backupram")
+    os.makedirs(ARCADE_SAVES_DIR, exist_ok=True)
+    shutil.copy2(src, dest)
 
 
 def set_preference(root: ET.Element, name: str, pref_type: str, value: str):
@@ -189,14 +209,21 @@ def update_config_xml(targets: str):
     tree.write(CONFIG_XML, encoding="utf-8", xml_declaration=False)
 
 
-def launch_play(slot: int, targets: str, room_size: int | None = None):
+def launch_play(slot: int, targets: str, room_size: int | None = None, game_id: str = DEFAULT_GAME):
+    validate_game_id(game_id)
     validate_targets(targets)
+    missing_roms = get_missing_rom_files(game_id)
+    if missing_roms:
+        missing_list = "\n".join(f"- {f}" for f in missing_roms)
+        raise FileNotFoundError(
+            f"Missing required files for {game_id} in:\n{ARCADE_ROMS_DIR}\n\n{missing_list}"
+        )
     if room_size is None:
         room_size = len(targets.split(",")) + 1
-    copy_backupram(slot, room_size)
+    copy_backupram(slot, room_size, game_id)
     update_config_xml(targets)
     subprocess.Popen(
-        [PLAY_EXE, "--arcade", "gundzaft2"],
+        [PLAY_EXE, "--arcade", game_id],
         cwd=APP_DIR,
     )
 
@@ -205,11 +232,12 @@ class LobbyApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(f"GSD Lobby v{APP_VERSION}")
-        self.root.geometry("560x575")
+        self.root.geometry("560x605")
         self.root.resizable(False, False)
 
         self.sio = socketio.Client(reconnection=True)
         self.current_room = None
+        self.connected_game = None
         self.rooms_data = []
         self.play_version = get_play_version()
         self._last_connect_error = None
@@ -249,18 +277,27 @@ class LobbyApp:
         self.ip_entry.grid(row=1, column=1, padx=4, pady=2)
         tk.Label(cfg, text="(blank = auto)", fg="gray").grid(row=1, column=2, sticky="w")
 
+        tk.Label(cfg, text="Game:").grid(row=2, column=0, sticky="w")
+        installed_games = get_installed_games()
+        default_game = installed_games[0] if installed_games else DEFAULT_GAME
+        self.game_var = tk.StringVar(value=default_game)
+        self.game_menu = tk.OptionMenu(cfg, self.game_var, *SUPPORTED_GAMES)
+        self.game_menu.config(width=12)
+        self.game_menu.grid(row=2, column=1, sticky="w", padx=4, pady=2)
+
         self.play_ver_var = tk.StringVar(value=self.play_version)
-        tk.Label(cfg, text="Play!:").grid(row=2, column=0, sticky="w")
+        tk.Label(cfg, text="Play!:").grid(row=3, column=0, sticky="w")
         tk.Label(cfg, textvariable=self.play_ver_var, anchor="w", font=("Consolas", 9)).grid(
-            row=2, column=1, columnspan=2, sticky="w", padx=4, pady=2
+            row=3, column=1, columnspan=2, sticky="w", padx=4, pady=2
         )
 
         self.conn_btn = tk.Button(cfg, text="Connect", command=self.toggle_connect)
-        self.conn_btn.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+        self.conn_btn.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 2))
 
         # --- Rooms Frame ---
-        rm = tk.LabelFrame(self.root, text="Lobby Rooms", padx=8, pady=6)
-        rm.pack(fill="both", expand=True, padx=10, pady=5)
+        self.rooms_frame = tk.LabelFrame(self.root, text="Lobby Rooms", padx=8, pady=6)
+        self.rooms_frame.pack(fill="both", expand=True, padx=10, pady=5)
+        rm = self.rooms_frame
 
         self.rooms_list = tk.Listbox(rm, height=8, font=("Consolas", 10))
         self.rooms_list.pack(fill="x", pady=(0, 6))
@@ -320,7 +357,8 @@ class LobbyApp:
         def on_server_info(info):
             if isinstance(info, dict):
                 relay_avail = bool(info.get("relayAvailable", False))
-                self.root.after(0, lambda: self._apply_server_info(relay_avail))
+                server_game = info.get("game")
+                self.root.after(0, lambda r=relay_avail, g=server_game: self._apply_server_info(r, g))
 
         @self.sio.on("rooms_update")
         def on_rooms_update(data):
@@ -333,7 +371,8 @@ class LobbyApp:
 
         @self.sio.on("joined_room")
         def on_joined(data):
-            self.root.after(0, lambda: self._on_joined_room(data["roomId"]))
+            room_id = data["roomId"]
+            self.root.after(0, lambda r=room_id: self._on_joined_room(r))
 
         @self.sio.on("left_room")
         def on_left():
@@ -359,12 +398,14 @@ class LobbyApp:
         self.play_version = get_play_version()
         self.play_ver_var.set(self.play_version)
 
-        missing_roms = get_missing_rom_files()
+        selected_game = self.game_var.get() or DEFAULT_GAME
+        missing_roms = get_missing_rom_files(selected_game)
         if missing_roms:
             missing_list = "\n".join(f"- {f}" for f in missing_roms)
             messagebox.showwarning(
                 "Missing Game Files",
-                f"The following required files were not found in:\n{ARCADE_ROMS_DIR}\n\n{missing_list}",
+                f"The following required files for {selected_game} were not found in:\n"
+                f"{ARCADE_ROMS_DIR}\n\n{missing_list}",
             )
             return
 
@@ -379,15 +420,22 @@ class LobbyApp:
                 )
                 return
 
+        self.connected_game = selected_game
         self.status_var.set("Connecting...")
         self.conn_btn.config(state="disabled")
+        self.game_menu.config(state="disabled")
 
         def _connect():
             self._last_connect_error = None
             try:
                 self.sio.connect(
                     SERVER_URL,
-                    auth={"token": LOBBY_SECRET, "version": APP_VERSION, "playVersion": self.play_version},
+                    auth={
+                        "token": LOBBY_SECRET,
+                        "version": APP_VERSION,
+                        "playVersion": self.play_version,
+                        "game": selected_game,
+                    },
                     transports=["websocket", "polling"],
                     wait_timeout=5,
                 )
@@ -398,24 +446,33 @@ class LobbyApp:
         threading.Thread(target=_connect, daemon=True).start()
 
     def _connect_failed(self, err: str):
+        self.connected_game = None
         self.status_var.set("Connection failed")
         self.conn_btn.config(state="normal", text="Connect")
+        self.game_menu.config(state="normal")
         messagebox.showerror("Connection Error", err)
 
     def _on_connected(self):
-        self.status_var.set("Connected")
+        game_id = self.connected_game or self.game_var.get() or DEFAULT_GAME
+        self.connected_game = game_id
+        self.status_var.set(f"Connected ({game_id})")
+        self.rooms_frame.config(text=f"Lobby Rooms ({game_id})")
         self.conn_btn.config(state="normal", text="Disconnect")
         self.name_entry.config(state="disabled")
         self.ip_entry.config(state="disabled")
+        self.game_menu.config(state="disabled")
         self.join_btn.config(state="normal")
 
     def _on_disconnected(self):
         self.current_room = None
+        self.connected_game = None
         self.status_var.set("Disconnected")
+        self.rooms_frame.config(text="Lobby Rooms")
         self.online_var.set("")
         self.conn_btn.config(state="normal", text="Connect")
         self.name_entry.config(state="normal")
         self.ip_entry.config(state="normal")
+        self.game_menu.config(state="normal")
         self.join_btn.config(state="disabled")
         self.leave_btn.config(state="disabled")
         self.ready_btn.config(
@@ -424,12 +481,18 @@ class LobbyApp:
         self.players_label.config(text="Not in a room.")
         self.rooms_list.delete(0, tk.END)
 
-    def _apply_server_info(self, relay_available: bool):
+    def _apply_server_info(self, relay_available: bool, server_game: str | None = None):
         if relay_available:
             self.relay_check.config(state="normal")
         else:
             self.use_relay_var.set(False)
             self.relay_check.config(state="disabled")
+        if server_game in SUPPORTED_GAMES:
+            self.connected_game = server_game
+            self.game_var.set(server_game)
+            self.rooms_frame.config(text=f"Lobby Rooms ({server_game})")
+            if self.current_room is None:
+                self.status_var.set(f"Connected ({server_game})")
 
     def on_select_room(self, _event):
         sel = self.rooms_list.curselection()
@@ -440,6 +503,7 @@ class LobbyApp:
             self.use_relay_var.set(bool(room.get("useRelay", True)))
 
     def join_room(self):
+        game_id = self.connected_game or self.game_var.get() or DEFAULT_GAME
         self.play_version = get_play_version()
         self.play_ver_var.set(self.play_version)
         self.sio.emit(
@@ -451,6 +515,7 @@ class LobbyApp:
                 "maxPlayers": int(self.max_players_var.get()),
                 "playVersion": self.play_version,
                 "useRelay": self.use_relay_var.get(),
+                "game": game_id,
             },
         )
 
@@ -472,20 +537,30 @@ class LobbyApp:
             state="disabled", text="WAITING FOR PLAYERS...", bg="#cccccc", fg="#666666"
         )
         self.players_label.config(text="Not in a room.")
-        self.status_var.set("Connected")
+        game_id = self.connected_game or self.game_var.get() or DEFAULT_GAME
+        self.status_var.set(f"Connected ({game_id})")
 
     def _update_rooms_ui(self, data):
-        self.rooms_data = data
+        selected_game = self.connected_game or self.game_var.get() or DEFAULT_GAME
+        filtered_rooms = []
         self.rooms_list.delete(0, tk.END)
 
         active_room = None
         for r in data:
+            room_game = r.get("game")
+            if room_game and room_game != selected_game:
+                continue
+            filtered_rooms.append(r)
             max_p = r.get("maxPlayers", 4)
             play_ver = r.get("playVersion") or "unknown"
             mode = "Relay" if r.get("useRelay") else "P2P"
-            self.rooms_list.insert(tk.END, f"{r['id']}  ({r['count']}/{max_p})  [{mode}]  [Play! {play_ver}]")
+            self.rooms_list.insert(
+                tk.END, f"{r['id']}  ({r['count']}/{max_p})  [{mode}]  [Play! {play_ver}]"
+            )
             if r["id"] == self.current_room:
                 active_room = r
+
+        self.rooms_data = filtered_rooms
 
         if active_room:
             max_p = active_room.get("maxPlayers", 4)
@@ -516,12 +591,12 @@ class LobbyApp:
             slot = data["slot"]
             targets = data["targets"]
             room_size = data.get("maxPlayers")
-            if room_size is None:
-                active_room = next((r for r in self.rooms_data if r["id"] == self.current_room), None)
-                if active_room is not None:
-                    room_size = active_room.get("maxPlayers")
-            self.status_var.set(f"Launching as P{slot} -> {targets}")
-            launch_play(slot, targets, room_size)
+            active_room = next((r for r in self.rooms_data if r["id"] == self.current_room), None)
+            if room_size is None and active_room is not None:
+                room_size = active_room.get("maxPlayers")
+            game_id = data.get("game") or self.connected_game or self.game_var.get() or DEFAULT_GAME
+            self.status_var.set(f"Launching {game_id} as P{slot} -> {targets}")
+            launch_play(slot, targets, room_size, game_id)
         except Exception as e:
             messagebox.showerror("Launch Failed", str(e))
             self.status_var.set("Launch failed")
