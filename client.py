@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 import socketio
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 
 
 def resource_path(relative_path: str) -> str:
@@ -205,7 +205,7 @@ class LobbyApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(f"GSD Lobby v{APP_VERSION}")
-        self.root.geometry("560x515")
+        self.root.geometry("560x575")
         self.root.resizable(False, False)
 
         self.sio = socketio.Client(reconnection=True)
@@ -219,6 +219,20 @@ class LobbyApp:
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _build_ui(self):
+        # --- Status Bar (packed first so it is never cropped when room details grow) ---
+        status_bar = tk.Frame(self.root, relief="sunken", bd=1)
+        status_bar.pack(fill="x", side="bottom")
+
+        self.status_var = tk.StringVar(value="Disconnected")
+        tk.Label(status_bar, textvariable=self.status_var, anchor="w").pack(
+            side="left", fill="x", expand=True, padx=4
+        )
+
+        self.online_var = tk.StringVar(value="")
+        tk.Label(status_bar, textvariable=self.online_var, anchor="e").pack(
+            side="right", padx=6
+        )
+
         # --- Player / Connection Frame ---
         cfg = tk.LabelFrame(self.root, text="Player", padx=8, pady=6)
         cfg.pack(fill="x", padx=10, pady=(10, 5))
@@ -274,30 +288,16 @@ class LobbyApp:
         self.leave_btn.pack(side="left", padx=2)
 
         # --- Current Room Details ---
-        self.players_label = tk.Label(
-            rm, text="Not in a room.", justify="left", anchor="nw", font=("Consolas", 10)
-        )
-        self.players_label.pack(fill="both", expand=True, pady=(8, 4))
-
         self.ready_btn = tk.Button(
             rm, text="WAITING FOR PLAYERS...", height=2, bg="#cccccc", fg="#666666",
             font=("Segoe UI", 10, "bold"), command=self.toggle_ready, state="disabled"
         )
-        self.ready_btn.pack(fill="x", pady=(2, 0))
+        self.ready_btn.pack(fill="x", side="bottom", pady=(2, 0))
 
-        # --- Status Bar ---
-        status_bar = tk.Frame(self.root, relief="sunken", bd=1)
-        status_bar.pack(fill="x", side="bottom")
-
-        self.status_var = tk.StringVar(value="Disconnected")
-        tk.Label(status_bar, textvariable=self.status_var, anchor="w").pack(
-            side="left", fill="x", expand=True, padx=4
+        self.players_label = tk.Label(
+            rm, text="Not in a room.", justify="left", anchor="nw", height=5, font=("Consolas", 10)
         )
-
-        self.online_var = tk.StringVar(value="")
-        tk.Label(status_bar, textvariable=self.online_var, anchor="e").pack(
-            side="right", padx=6
-        )
+        self.players_label.pack(fill="both", expand=True, pady=(8, 4))
 
     def _bind_socket_events(self):
         @self.sio.event
@@ -389,6 +389,7 @@ class LobbyApp:
                     SERVER_URL,
                     auth={"token": LOBBY_SECRET, "version": APP_VERSION, "playVersion": self.play_version},
                     transports=["websocket", "polling"],
+                    wait_timeout=5,
                 )
             except Exception as e:
                 err_msg = self._last_connect_error or str(e)
