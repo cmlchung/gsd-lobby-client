@@ -93,7 +93,7 @@ If 2–3 players are on the **same home network** and playing Direct P2P with re
 4. Select your **Game** (`gundzaft2` or `gundzaft2p`). Rooms are separate per game—you will only see rooms for the game you connect with.
 5. Click **Connect**.
 6. **Create or join a room:**
-   - **Create:** Enter a room name, select the number of players (**2**, **3**, or **4**), leave **Relay** checked (or uncheck for Direct P2P), and click **Join / Create**.
+   - **Create:** Enter a room name, select **Players** (**2**, **3**, or **4**), **Dmg** (damage level **1**–**4**, default **2**), and **Time** (**120**, **150**, **180** default, or **210** seconds), leave **Relay** checked (or uncheck for Direct P2P), and click **Join / Create**.
    - **Join:** Click an existing room from the list and click **Join / Create**. *(Your `Play!` version must match the room's `[Play! ...]` version.)*
 7. Once the room is full, click **READY**.
 8. When all players are ready, `Play.exe` will launch automatically.

@@ -3,7 +3,6 @@ import ctypes
 from ctypes import wintypes
 import ipaddress
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -55,6 +54,14 @@ ARCADE_SAVES_DIR = os.path.join(PLAY_DATA_DIR, "arcadesaves")
 ARCADE_ROMS_DIR = os.path.join(PLAY_DATA_DIR, "arcaderoms")
 SUPPORTED_GAMES = ("gundzaft2", "gundzaft2p")
 DEFAULT_GAME = "gundzaft2"
+DAMAGE_LEVELS = (1, 2, 3, 4)
+DEFAULT_DAMAGE_LEVEL = 2
+TIMER_OPTIONS = (120, 150, 180, 210)
+DEFAULT_TIMER = 180
+
+BACKUPRAM_DAMAGE_OFFSET = 0x160C
+BACKUPRAM_TIMER_OFFSET = 0x1610
+BACKUPRAM_TIMER_VALUES = {120: 0, 150: 1, 180: 2, 210: 3}
 
 # Same directory as the .exe (or script)
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.abspath(".")
@@ -160,20 +167,37 @@ def validate_targets(targets: str):
         validate_ip_or_ip_port(entry)
 
 
-def copy_backupram(slot: int, room_size: int, game_id: str = DEFAULT_GAME):
+def copy_backupram(
+    slot: int,
+    room_size: int,
+    game_id: str = DEFAULT_GAME,
+    damage_level: int = DEFAULT_DAMAGE_LEVEL,
+    timer: int = DEFAULT_TIMER,
+):
     validate_game_id(game_id)
     if type(room_size) is not int or room_size not in (2, 3, 4):
         raise ValueError(f"Invalid room size: {room_size}")
     if type(slot) is not int or not (1 <= slot <= room_size):
         raise ValueError(f"Invalid slot {slot} for {room_size}p room")
+    if type(damage_level) is not int or damage_level not in DAMAGE_LEVELS:
+        raise ValueError(f"Invalid damage level: {damage_level}")
+    if type(timer) is not int or timer not in BACKUPRAM_TIMER_VALUES:
+        raise ValueError(f"Invalid timer: {timer}")
     src = resource_path(os.path.join("backupram", f"{room_size}p", f"{game_id}.backupram.p{slot}"))
     if not os.path.exists(src) and game_id != DEFAULT_GAME:
         src = resource_path(os.path.join("backupram", f"{room_size}p", f"{DEFAULT_GAME}.backupram.p{slot}"))
     if not os.path.exists(src):
         raise FileNotFoundError(f"Missing backupram file: {src}")
+    with open(src, "rb") as f:
+        data = bytearray(f.read())
+    if len(data) <= max(BACKUPRAM_DAMAGE_OFFSET, BACKUPRAM_TIMER_OFFSET):
+        raise ValueError(f"Invalid backupram file size ({len(data)} bytes): {src}")
+    data[BACKUPRAM_DAMAGE_OFFSET] = damage_level - 1
+    data[BACKUPRAM_TIMER_OFFSET] = BACKUPRAM_TIMER_VALUES[timer]
     dest = os.path.join(ARCADE_SAVES_DIR, f"{game_id}.backupram")
     os.makedirs(ARCADE_SAVES_DIR, exist_ok=True)
-    shutil.copy2(src, dest)
+    with open(dest, "wb") as f:
+        f.write(data)
 
 
 def set_preference(root: ET.Element, name: str, pref_type: str, value: str):
@@ -209,7 +233,14 @@ def update_config_xml(targets: str):
     tree.write(CONFIG_XML, encoding="utf-8", xml_declaration=False)
 
 
-def launch_play(slot: int, targets: str, room_size: int | None = None, game_id: str = DEFAULT_GAME):
+def launch_play(
+    slot: int,
+    targets: str,
+    room_size: int | None = None,
+    game_id: str = DEFAULT_GAME,
+    damage_level: int = DEFAULT_DAMAGE_LEVEL,
+    timer: int = DEFAULT_TIMER,
+):
     validate_game_id(game_id)
     validate_targets(targets)
     missing_roms = get_missing_rom_files(game_id)
@@ -220,7 +251,7 @@ def launch_play(slot: int, targets: str, room_size: int | None = None, game_id: 
         )
     if room_size is None:
         room_size = len(targets.split(",")) + 1
-    copy_backupram(slot, room_size, game_id)
+    copy_backupram(slot, room_size, game_id, damage_level=damage_level, timer=timer)
     update_config_xml(targets)
     subprocess.Popen(
         [PLAY_EXE, "--arcade", game_id],
@@ -232,7 +263,7 @@ class LobbyApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(f"GSD Lobby v{APP_VERSION}")
-        self.root.geometry("560x605")
+        self.root.geometry("560x635")
         self.root.resizable(False, False)
 
         self.sio = socketio.Client(reconnection=True)
@@ -307,7 +338,7 @@ class LobbyApp:
         join_bar.pack(fill="x", pady=2)
         tk.Label(join_bar, text="Room:").pack(side="left")
         self.room_var = tk.StringVar(value="Room 1")
-        tk.Entry(join_bar, textvariable=self.room_var, width=12).pack(side="left", padx=4)
+        tk.Entry(join_bar, textvariable=self.room_var, width=14).pack(side="left", padx=4)
 
         tk.Label(join_bar, text="Players:").pack(side="left", padx=(4, 0))
         self.max_players_var = tk.StringVar(value="4")
@@ -315,13 +346,27 @@ class LobbyApp:
         self.max_players_menu.config(width=2)
         self.max_players_menu.pack(side="left", padx=2)
 
-        self.use_relay_var = tk.BooleanVar(value=True)
-        self.relay_check = tk.Checkbutton(join_bar, text="Relay", variable=self.use_relay_var)
-        self.relay_check.pack(side="left", padx=(4, 2))
+        tk.Label(join_bar, text="Dmg:").pack(side="left", padx=(6, 0))
+        self.damage_var = tk.StringVar(value=str(DEFAULT_DAMAGE_LEVEL))
+        self.damage_menu = tk.OptionMenu(join_bar, self.damage_var, *(str(d) for d in DAMAGE_LEVELS))
+        self.damage_menu.config(width=2)
+        self.damage_menu.pack(side="left", padx=2)
 
-        self.join_btn = tk.Button(join_bar, text="Join / Create", command=self.join_room, state="disabled")
+        tk.Label(join_bar, text="Time:").pack(side="left", padx=(6, 0))
+        self.timer_var = tk.StringVar(value=str(DEFAULT_TIMER))
+        self.timer_menu = tk.OptionMenu(join_bar, self.timer_var, *(str(t) for t in TIMER_OPTIONS))
+        self.timer_menu.config(width=4)
+        self.timer_menu.pack(side="left", padx=2)
+
+        action_bar = tk.Frame(rm)
+        action_bar.pack(fill="x", pady=2)
+        self.use_relay_var = tk.BooleanVar(value=True)
+        self.relay_check = tk.Checkbutton(action_bar, text="Relay", variable=self.use_relay_var)
+        self.relay_check.pack(side="left", padx=(0, 6))
+
+        self.join_btn = tk.Button(action_bar, text="Join / Create", command=self.join_room, state="disabled")
         self.join_btn.pack(side="left", padx=2)
-        self.leave_btn = tk.Button(join_bar, text="Leave", command=self.leave_room, state="disabled")
+        self.leave_btn = tk.Button(action_bar, text="Leave", command=self.leave_room, state="disabled")
         self.leave_btn.pack(side="left", padx=2)
 
         # --- Current Room Details ---
@@ -501,6 +546,12 @@ class LobbyApp:
             self.room_var.set(room["id"])
             self.max_players_var.set(str(room.get("maxPlayers", 4)))
             self.use_relay_var.set(bool(room.get("useRelay", True)))
+            dmg = room.get("damageLevel", DEFAULT_DAMAGE_LEVEL)
+            if dmg in DAMAGE_LEVELS:
+                self.damage_var.set(str(dmg))
+            tmr = room.get("timer", DEFAULT_TIMER)
+            if tmr in TIMER_OPTIONS:
+                self.timer_var.set(str(tmr))
 
     def join_room(self):
         game_id = self.connected_game or self.game_var.get() or DEFAULT_GAME
@@ -516,6 +567,8 @@ class LobbyApp:
                 "playVersion": self.play_version,
                 "useRelay": self.use_relay_var.get(),
                 "game": game_id,
+                "damageLevel": int(self.damage_var.get()),
+                "timer": int(self.timer_var.get()),
             },
         )
 
@@ -554,8 +607,10 @@ class LobbyApp:
             max_p = r.get("maxPlayers", 4)
             play_ver = r.get("playVersion") or "unknown"
             mode = "Relay" if r.get("useRelay") else "P2P"
+            dmg = r.get("damageLevel", DEFAULT_DAMAGE_LEVEL)
+            tmr = r.get("timer", DEFAULT_TIMER)
             self.rooms_list.insert(
-                tk.END, f"{r['id']}  ({r['count']}/{max_p})  [{mode}]  [Play! {play_ver}]"
+                tk.END, f"{r['id']}  ({r['count']}/{max_p})  [{mode}]  [D{dmg}/{tmr}s]  [Play! {play_ver}]"
             )
             if r["id"] == self.current_room:
                 active_room = r
@@ -566,7 +621,11 @@ class LobbyApp:
             max_p = active_room.get("maxPlayers", 4)
             play_ver = active_room.get("playVersion") or "unknown"
             mode = "Relay" if active_room.get("useRelay") else "P2P"
-            lines = [f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [{mode}]  [Play! {play_ver}]"]
+            dmg = active_room.get("damageLevel", DEFAULT_DAMAGE_LEVEL)
+            tmr = active_room.get("timer", DEFAULT_TIMER)
+            lines = [
+                f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]  [Play! {play_ver}]"
+            ]
             for p in active_room["players"]:
                 state = "READY" if p["ready"] else "..."
                 lines.append(f"  P{p['slot']}: {p['name']} [{state}]")
@@ -595,8 +654,18 @@ class LobbyApp:
             if room_size is None and active_room is not None:
                 room_size = active_room.get("maxPlayers")
             game_id = data.get("game") or self.connected_game or self.game_var.get() or DEFAULT_GAME
-            self.status_var.set(f"Launching {game_id} as P{slot} -> {targets}")
-            launch_play(slot, targets, room_size, game_id)
+            damage_level = data.get("damageLevel")
+            if damage_level is None and active_room is not None:
+                damage_level = active_room.get("damageLevel")
+            if damage_level is None:
+                damage_level = int(self.damage_var.get())
+            timer = data.get("timer")
+            if timer is None and active_room is not None:
+                timer = active_room.get("timer")
+            if timer is None:
+                timer = int(self.timer_var.get())
+            self.status_var.set(f"Launching {game_id} (D{damage_level}/{timer}s) as P{slot} -> {targets}")
+            launch_play(slot, targets, room_size, game_id, damage_level=damage_level, timer=timer)
         except Exception as e:
             messagebox.showerror("Launch Failed", str(e))
             self.status_var.set("Launch failed")
