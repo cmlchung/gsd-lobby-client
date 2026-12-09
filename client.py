@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 import socketio
 
-APP_VERSION = "1.0.6"
+APP_VERSION = "1.0.7"
 
 
 def resource_path(relative_path: str) -> str:
@@ -481,7 +481,7 @@ class LobbyApp:
                         "playVersion": self.play_version,
                         "game": selected_game,
                     },
-                    transports=["websocket", "polling"],
+                    transports=["polling", "websocket"],
                     wait_timeout=5,
                 )
             except Exception as e:
