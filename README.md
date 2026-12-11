@@ -1,6 +1,6 @@
 # GSD Lobby
 
-Matchmaking lobby client for **Mobile Suit Gundam SEED Destiny: Rengou vs. Z.A.F.T. II** (`gundzaft2`) and **II Plus** (`gundzaft2p`) on the **Play!** emulator.
+Matchmaking lobby client for **Mobile Suit Gundam SEED Destiny: Rengou vs. Z.A.F.T. II** (`gundzaft2`) on the **Play!** emulator.
 
 When a room is full and all players ready up, GSD Lobby automatically configures each player's cabinet slot (`backupram`), updates `config.xml`, and launches `Play.exe`.
 
@@ -10,13 +10,9 @@ When a room is full and all players ready up, GSD Lobby automatically configures
 
 1. Download and unzip the latest **Play!** emulator (with online play support) from [this page](https://github.com/cmlchung/Play-/releases).
 2. Launch `Play.exe` once and close it. This creates the `Play Data Files` folder under your `Documents` directory.
-3. Press `Win + R`, paste `shell:personal\Play Data Files\arcaderoms`, and press **Enter** to open the folder. Place the game files for `gundzaft2` and/or `gundzaft2p` inside:
-   - For **`gundzaft2`**:
-     - `gundzaft2.zip`
-     - `gundzaft2\gsd1dvd0.chd`
-   - For **`gundzaft2p`**:
-     - `gundzaft2p.zip`
-     - `gundzaft2p\gsd1dvd0.chd`
+3. Press `Win + R`, paste `shell:personal\Play Data Files\arcaderoms`, and press **Enter** to open the folder. Place the game files inside:
+   - `gundzaft2.zip`
+   - `gundzaft2\gsd1dvd0.chd`
 4. Download and extract `GSDLobby.exe` from the [Releases](../../releases) page.
 5. Place `GSDLobby.exe` in the **same folder as `Play.exe`**.
 
@@ -91,7 +87,7 @@ If 2–3 players are on the **same home network** and playing Direct P2P with re
 1. Launch `GSDLobby.exe`. Your detected **Play!** version is shown under **Player**.
 2. Enter your **Name**.
 3. Leave **Your IP** blank (recommended for Relay mode and auto-detected public IP), or enter a custom `IP` / `IP:Port` for LAN or custom P2P ports.
-4. Select your **Game** (`gundzaft2` or `gundzaft2p`). Rooms are separate per game—you will only see rooms for the game you connect with.
+4. Select your **Game**. Rooms are separate per game—you will only see rooms for the game you connect with.
 5. Click **Connect**.
 6. **Create or join a room:**
    - **Create:** Enter a room name, select **Players** (**2**, **3**, or **4**), **Dmg** (damage level **1**–**4**, default **2**), and **Time** (**120**, **150**, **180** default, or **210** seconds), uncheck **Relay** for **Direct P2P** *(recommended if all players have port forwarding or are on LAN)* or leave **Relay** checked for zero-config play, and click **Join / Create**.

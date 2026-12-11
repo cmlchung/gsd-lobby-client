@@ -1,14 +1,17 @@
-import json
 import ctypes
 from ctypes import wintypes
+import hashlib
 import ipaddress
+import json
 import os
+import struct
 import subprocess
 import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox
 import xml.etree.ElementTree as ET
+import zipfile
 
 import socketio
 
@@ -52,8 +55,11 @@ PLAY_DATA_DIR = os.path.join(get_documents_dir(), "Play Data Files")
 CONFIG_XML = os.path.join(PLAY_DATA_DIR, "config.xml")
 ARCADE_SAVES_DIR = os.path.join(PLAY_DATA_DIR, "arcadesaves")
 ARCADE_ROMS_DIR = os.path.join(PLAY_DATA_DIR, "arcaderoms")
-SUPPORTED_GAMES = ("gundzaft2", "gundzaft2p")
+SUPPORTED_GAMES = ("gundzaft2", "gundzaft2p", "gundzaft2pf")
+HASHED_GAMES = frozenset(("gundzaft2p", "gundzaft2pf"))
 DEFAULT_GAME = "gundzaft2"
+DONGLE_FILENAME = "gsd1vera.ic002"
+CHD_FILENAME = "gsd1dvd0.chd"
 DAMAGE_LEVELS = (1, 2, 3, 4)
 DEFAULT_DAMAGE_LEVEL = 2
 TIMER_OPTIONS = (120, 150, 180, 210)
@@ -78,7 +84,7 @@ def get_required_rom_files(game_id: str) -> tuple[str, ...]:
     validate_game_id(game_id)
     return (
         f"{game_id}.zip",
-        os.path.join(game_id, "gsd1dvd0.chd"),
+        os.path.join(game_id, CHD_FILENAME),
     )
 
 
@@ -92,6 +98,88 @@ def get_missing_rom_files(game_id: str) -> list[str]:
 
 def get_installed_games() -> list[str]:
     return [game_id for game_id in SUPPORTED_GAMES if not get_missing_rom_files(game_id)]
+
+
+def uses_rom_hash(game_id: str) -> bool:
+    return game_id in HASHED_GAMES
+
+
+def read_chd_digest(chd_path: str) -> bytes:
+    with open(chd_path, "rb") as f:
+        header = f.read(124)
+
+    if len(header) < 76 or header[:8] != b"MComprHD":
+        raise ValueError(f"Invalid CHD file header: {chd_path}")
+
+    length, version = struct.unpack(">II", header[8:16])
+    expected_lengths = {1: 76, 2: 80, 3: 120, 4: 108, 5: 124}
+    if version not in expected_lengths or length != expected_lengths[version] or len(header) < length:
+        raise ValueError(f"Unsupported or truncated CHD header (v{version}, len={length}): {chd_path}")
+
+    if version == 5:
+        digest = header[64:84]  # rawsha1 (uncompressed disc data)
+        if not any(digest):
+            digest = header[84:104]  # sha1 (raw + meta fallback)
+    elif version == 4:
+        digest = header[88:108]  # rawsha1
+        if not any(digest):
+            digest = header[48:68]  # sha1 fallback
+    elif version == 3:
+        digest = header[80:100]  # sha1 (raw data)
+    else:
+        digest = header[44:60]  # V1/V2 md5
+
+    if not any(digest):
+        raise ValueError(f"CHD header contains an empty checksum: {chd_path}")
+    return digest
+
+
+def read_dongle_digest(zip_path: str) -> bytes:
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            target_info = None
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                basename = info.filename.replace("\\", "/").rsplit("/", 1)[-1].lower()
+                if basename == DONGLE_FILENAME:
+                    target_info = info
+                    break
+            if target_info is None:
+                raise ValueError(f"Missing {DONGLE_FILENAME} inside {os.path.basename(zip_path)}")
+
+            h = hashlib.sha256()
+            with zf.open(target_info, "r") as member:
+                while True:
+                    chunk = member.read(65536)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+            return h.digest()
+    except zipfile.BadZipFile as e:
+        raise ValueError(f"Corrupt ROM archive {os.path.basename(zip_path)}: {e}") from e
+
+
+def compute_rom_hash(game_id: str, roms_dir: str = ARCADE_ROMS_DIR) -> str:
+    validate_game_id(game_id)
+    zip_path = os.path.join(roms_dir, f"{game_id}.zip")
+    chd_path = os.path.join(roms_dir, game_id, CHD_FILENAME)
+    chd_digest = read_chd_digest(chd_path)
+    dongle_digest = read_dongle_digest(zip_path)
+
+    h = hashlib.sha256()
+    h.update(b"chd:")
+    h.update(chd_digest)
+    h.update(b"|dongle:")
+    h.update(dongle_digest)
+    return h.hexdigest()[:8]
+
+
+def get_rom_hash_safe(game_id: str, roms_dir: str = ARCADE_ROMS_DIR) -> str | None:
+    try:
+        return compute_rom_hash(game_id, roms_dir=roms_dir)
+    except Exception:
+        return None
 
 
 def get_play_version(exe_path: str = PLAY_EXE) -> str:
@@ -269,6 +357,7 @@ class LobbyApp:
         self.sio = socketio.Client(reconnection=True)
         self.current_room = None
         self.connected_game = None
+        self.rom_hash = None
         self.rooms_data = []
         self.play_version = get_play_version()
         self._last_connect_error = None
@@ -312,9 +401,18 @@ class LobbyApp:
         installed_games = get_installed_games()
         default_game = installed_games[0] if installed_games else DEFAULT_GAME
         self.game_var = tk.StringVar(value=default_game)
-        self.game_menu = tk.OptionMenu(cfg, self.game_var, *SUPPORTED_GAMES)
+        game_row = tk.Frame(cfg)
+        game_row.grid(row=2, column=1, columnspan=2, sticky="w", padx=4, pady=2)
+        self.game_menu = tk.OptionMenu(game_row, self.game_var, *SUPPORTED_GAMES)
         self.game_menu.config(width=12)
-        self.game_menu.grid(row=2, column=1, sticky="w", padx=4, pady=2)
+        self.game_menu.pack(side="left")
+
+        self.rom_hash_var = tk.StringVar(value="")
+        tk.Label(game_row, textvariable=self.rom_hash_var, fg="gray", font=("Consolas", 9)).pack(
+            side="left", padx=(8, 0)
+        )
+        self.game_var.trace_add("write", lambda *_: self._refresh_rom_hash_preview())
+        self._refresh_rom_hash_preview()
 
         self.play_ver_var = tk.StringVar(value=self.play_version)
         tk.Label(cfg, text="Play!:").grid(row=3, column=0, sticky="w")
@@ -454,6 +552,19 @@ class LobbyApp:
             )
             return
 
+        rom_hash = None
+        if uses_rom_hash(selected_game):
+            try:
+                rom_hash = compute_rom_hash(selected_game)
+            except Exception as e:
+                messagebox.showwarning("Invalid Game Files", str(e))
+                return
+            self.rom_hash = rom_hash
+            self.rom_hash_var.set(f"ROM: {rom_hash}")
+        else:
+            self.rom_hash = None
+            self.rom_hash_var.set("")
+
         ip_val = self.ip_var.get().strip()
         if ip_val:
             try:
@@ -473,14 +584,17 @@ class LobbyApp:
         def _connect():
             self._last_connect_error = None
             try:
+                auth = {
+                    "token": LOBBY_SECRET,
+                    "version": APP_VERSION,
+                    "playVersion": self.play_version,
+                    "game": selected_game,
+                }
+                if rom_hash is not None:
+                    auth["romHash"] = rom_hash
                 self.sio.connect(
                     SERVER_URL,
-                    auth={
-                        "token": LOBBY_SECRET,
-                        "version": APP_VERSION,
-                        "playVersion": self.play_version,
-                        "game": selected_game,
-                    },
+                    auth=auth,
                     transports=["polling", "websocket"],
                     wait_timeout=5,
                 )
@@ -490,11 +604,22 @@ class LobbyApp:
 
         threading.Thread(target=_connect, daemon=True).start()
 
+    def _refresh_rom_hash_preview(self):
+        game_id = self.game_var.get() or DEFAULT_GAME
+        if not uses_rom_hash(game_id):
+            self.rom_hash = None
+            self.rom_hash_var.set("")
+            return
+        rom_hash = get_rom_hash_safe(game_id)
+        self.rom_hash = rom_hash
+        self.rom_hash_var.set(f"ROM: {rom_hash}" if rom_hash else "ROM: missing")
+
     def _connect_failed(self, err: str):
         self.connected_game = None
         self.status_var.set("Connection failed")
         self.conn_btn.config(state="normal", text="Connect")
         self.game_menu.config(state="normal")
+        self._refresh_rom_hash_preview()
         messagebox.showerror("Connection Error", err)
 
     def _on_connected(self):
@@ -525,6 +650,7 @@ class LobbyApp:
         )
         self.players_label.config(text="Not in a room.")
         self.rooms_list.delete(0, tk.END)
+        self._refresh_rom_hash_preview()
 
     def _apply_server_info(self, relay_available: bool, server_game: str | None = None):
         if relay_available:
@@ -557,20 +683,28 @@ class LobbyApp:
         game_id = self.connected_game or self.game_var.get() or DEFAULT_GAME
         self.play_version = get_play_version()
         self.play_ver_var.set(self.play_version)
-        self.sio.emit(
-            "join_room",
-            {
-                "roomId": self.room_var.get().strip(),
-                "name": self.name_var.get().strip() or "Player",
-                "ip": self.ip_var.get().strip(),
-                "maxPlayers": int(self.max_players_var.get()),
-                "playVersion": self.play_version,
-                "useRelay": self.use_relay_var.get(),
-                "game": game_id,
-                "damageLevel": int(self.damage_var.get()),
-                "timer": int(self.timer_var.get()),
-            },
-        )
+        payload = {
+            "roomId": self.room_var.get().strip(),
+            "name": self.name_var.get().strip() or "Player",
+            "ip": self.ip_var.get().strip(),
+            "maxPlayers": int(self.max_players_var.get()),
+            "playVersion": self.play_version,
+            "useRelay": self.use_relay_var.get(),
+            "game": game_id,
+            "damageLevel": int(self.damage_var.get()),
+            "timer": int(self.timer_var.get()),
+        }
+        if uses_rom_hash(game_id):
+            try:
+                self.rom_hash = compute_rom_hash(game_id)
+                self.rom_hash_var.set(f"ROM: {self.rom_hash}")
+            except Exception as e:
+                messagebox.showwarning("Invalid Game Files", str(e))
+                return
+            payload["romHash"] = self.rom_hash
+        else:
+            self.rom_hash = None
+        self.sio.emit("join_room", payload)
 
     def leave_room(self):
         self.sio.emit("leave_room")
@@ -608,9 +742,15 @@ class LobbyApp:
             mode = "Relay" if r.get("useRelay") else "P2P"
             dmg = r.get("damageLevel", DEFAULT_DAMAGE_LEVEL)
             tmr = r.get("timer", DEFAULT_TIMER)
+            room_hash = r.get("romHash")
+            mismatch = bool(room_hash and self.rom_hash and room_hash != self.rom_hash)
+            hash_tag = f"  [{room_hash} !]" if mismatch else (f"  [{room_hash}]" if room_hash else "")
+            idx = self.rooms_list.size()
             self.rooms_list.insert(
-                tk.END, f"{r['id']}  ({r['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]"
+                tk.END, f"{r['id']}  ({r['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]{hash_tag}"
             )
+            if mismatch:
+                self.rooms_list.itemconfig(idx, fg="#888888")
             if r["id"] == self.current_room:
                 active_room = r
 
@@ -621,8 +761,10 @@ class LobbyApp:
             mode = "Relay" if active_room.get("useRelay") else "P2P"
             dmg = active_room.get("damageLevel", DEFAULT_DAMAGE_LEVEL)
             tmr = active_room.get("timer", DEFAULT_TIMER)
+            room_hash = active_room.get("romHash")
+            hash_tag = f"  [{room_hash}]" if room_hash else ""
             lines = [
-                f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]"
+                f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]{hash_tag}"
             ]
             for p in active_room["players"]:
                 state = "READY" if p["ready"] else "..."
@@ -662,6 +804,15 @@ class LobbyApp:
                 timer = active_room.get("timer")
             if timer is None:
                 timer = int(self.timer_var.get())
+            expected_rom_hash = data.get("romHash")
+            if expected_rom_hash is None and active_room is not None:
+                expected_rom_hash = active_room.get("romHash")
+            if uses_rom_hash(game_id) and expected_rom_hash:
+                actual_rom_hash = compute_rom_hash(game_id)
+                if actual_rom_hash != expected_rom_hash:
+                    raise ValueError(
+                        f"ROM mismatch before launch (room uses {expected_rom_hash}, yours is {actual_rom_hash})."
+                    )
             self.status_var.set(f"Launching {game_id} (D{damage_level}/{timer}s) as P{slot} -> {targets}")
             launch_play(slot, targets, room_size, game_id, damage_level=damage_level, timer=timer)
         except Exception as e:
