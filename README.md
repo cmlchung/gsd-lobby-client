@@ -24,21 +24,11 @@ When a room is full and all players ready up, GSD Lobby automatically configures
 
 ## Networking
 
-GSD Lobby supports two connection modes per room: **Relay** (default) and **Direct P2P**.
+GSD Lobby supports two connection modes per room: **Direct P2P** (**recommended** for lowest latency and best stability) and **Relay** (checked by default for zero-config play).
 
-### Option 1: Relay Mode (Default — Recommended)
-**No port forwarding or VPN is required.**
+### Option 1: Direct P2P Mode (Recommended — Uncheck `Relay`)
+Direct P2P connects players straight to each other without a relay hop, giving the **lowest latency**, avoiding shared relay capacity limits, and working great for both internet and LAN play.
 
-- Leave the **Relay** checkbox checked when creating a room and leave **Your IP** blank.
-- Works behind home routers, strict firewalls, and **CGNAT**, including multiple players on the same home network.
-- All players in a `[Relay]` room connect outbound to the lobby's built-in UDP relay server, which opens a dedicated ephemeral UDP port for that room and forwards traffic only between players in the room.
-- If prompted by **Windows Defender Firewall** when `Play.exe` launches, allow access on both **Private** and **Public** networks.
-
-> **When to uncheck Relay:** If all players are on the **same local network (LAN)**, or if all players have port forwarding set up and want direct routing without a relay hop, unchecking **Relay** uses Direct P2P for lower latency.
-
----
-
-### Option 2: Direct P2P Mode (Uncheck `Relay`)
 To play Direct P2P over the internet, each player must forward **UDP port `12460`** (the default port) to their PC.
 
 #### 1. Find your PC's local IP (for your router)
@@ -80,8 +70,19 @@ If 2–3 players are on the **same home network** and playing Direct P2P with re
 
 > **Note:** If your router does not allow different external and internal ports, set the **Internal Port** to match the **External Port** (`12461`–`12462`) and set the same port in **Play!** under **Settings → Arcade USB Ethernet Listen Port**.
 
-> **Behind CGNAT / Cannot Port Forward?**
-> Just use **Relay Mode** (checked by default)—no port forwarding or VPN needed. If you prefer Direct P2P, you can also play over a VPN / virtual LAN (such as OpenVPN, ZeroTier, or Radmin VPN) by entering your virtual LAN IP in the **Your IP** field.
+> **Virtual LAN Alternative:** If you cannot port forward but still want Direct P2P, you can play over a virtual LAN / VPN (such as OpenVPN, ZeroTier, or Radmin VPN) by entering your virtual LAN IP in the **Your IP** field.
+
+---
+
+### Option 2: Relay Mode (Checked by Default — No Setup Required)
+**No port forwarding or VPN is required.** Use Relay mode if any player is behind **CGNAT**, a strict firewall, or cannot configure port forwarding.
+
+- Leave the **Relay** checkbox checked when creating a room and leave **Your IP** blank.
+- Works behind home routers, strict firewalls, and **CGNAT**, including multiple players on the same home network.
+- All players in a `[Relay]` room connect outbound to the lobby's built-in UDP relay server, which opens a dedicated ephemeral UDP port for that room and forwards traffic only between players in the room.
+- If prompted by **Windows Defender Firewall** when `Play.exe` launches, allow access on both **Private** and **Public** networks.
+
+> **Note:** Relay rooms share a limited number of concurrent server slots and add an extra network hop, so **Direct P2P (unchecking `Relay`) is recommended** whenever all players can port forward or are on the same LAN.
 
 ---
 
@@ -93,8 +94,8 @@ If 2–3 players are on the **same home network** and playing Direct P2P with re
 4. Select your **Game** (`gundzaft2` or `gundzaft2p`). Rooms are separate per game—you will only see rooms for the game you connect with.
 5. Click **Connect**.
 6. **Create or join a room:**
-   - **Create:** Enter a room name, select **Players** (**2**, **3**, or **4**), **Dmg** (damage level **1**–**4**, default **2**), and **Time** (**120**, **150**, **180** default, or **210** seconds), leave **Relay** checked (or uncheck for Direct P2P), and click **Join / Create**.
-   - **Join:** Click an existing room from the list and click **Join / Create**. *(Your `Play!` version must match the room's `[Play! ...]` version.)*
+   - **Create:** Enter a room name, select **Players** (**2**, **3**, or **4**), **Dmg** (damage level **1**–**4**, default **2**), and **Time** (**120**, **150**, **180** default, or **210** seconds), uncheck **Relay** for **Direct P2P** *(recommended if all players have port forwarding or are on LAN)* or leave **Relay** checked for zero-config play, and click **Join / Create**.
+   - **Join:** Click an existing room from the list and click **Join / Create**.
 7. Once the room is full, click **READY**.
 8. When all players are ready, `Play.exe` will launch automatically.
 
@@ -103,6 +104,6 @@ If 2–3 players are on the **same home network** and playing Direct P2P with re
 ## Troubleshooting
 
 - **`Play.exe not found`**: Make sure `GSDLobby.exe` is in the exact same directory as `Play.exe`.
-- **`Play! version mismatch`**: Everyone in the same room must run the same `Play!` version (shown next to each room as `[Play! 0.77-gsd.x]`). Download the matching build from [Play- Releases](https://github.com/cmlchung/Play-/releases).
+- **`Outdated Play!` error**: Download the latest compatible build from [Play- Releases](https://github.com/cmlchung/Play-/releases).
 - **Stuck on network sync / cabinet link screen**: Make sure **Play!** is allowed through Windows Firewall. If using **Direct P2P**, verify **UDP 12460** (or `12461`–`12462`) is forwarded on every player's router—or switch the room to **Relay** mode.
 - **Outdated client error**: Download the latest release of `GSDLobby.exe` from the [Releases](../../releases) page.

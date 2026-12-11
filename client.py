@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 import socketio
 
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 
 
 def resource_path(relative_path: str) -> str:
@@ -605,12 +605,11 @@ class LobbyApp:
                 continue
             filtered_rooms.append(r)
             max_p = r.get("maxPlayers", 4)
-            play_ver = r.get("playVersion") or "unknown"
             mode = "Relay" if r.get("useRelay") else "P2P"
             dmg = r.get("damageLevel", DEFAULT_DAMAGE_LEVEL)
             tmr = r.get("timer", DEFAULT_TIMER)
             self.rooms_list.insert(
-                tk.END, f"{r['id']}  ({r['count']}/{max_p})  [{mode}]  [D{dmg}/{tmr}s]  [Play! {play_ver}]"
+                tk.END, f"{r['id']}  ({r['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]"
             )
             if r["id"] == self.current_room:
                 active_room = r
@@ -619,12 +618,11 @@ class LobbyApp:
 
         if active_room:
             max_p = active_room.get("maxPlayers", 4)
-            play_ver = active_room.get("playVersion") or "unknown"
             mode = "Relay" if active_room.get("useRelay") else "P2P"
             dmg = active_room.get("damageLevel", DEFAULT_DAMAGE_LEVEL)
             tmr = active_room.get("timer", DEFAULT_TIMER)
             lines = [
-                f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]  [Play! {play_ver}]"
+                f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]"
             ]
             for p in active_room["players"]:
                 state = "READY" if p["ready"] else "..."
