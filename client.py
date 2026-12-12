@@ -22,7 +22,7 @@ import zipfile
 
 import socketio
 
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 
 
 def install_websocket_ssl_lock():
