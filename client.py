@@ -1,13 +1,20 @@
+import collections
 import ctypes
 from ctypes import wintypes
+import errno
 import hashlib
 import ipaddress
 import json
 import os
+import random
+import select
+import socket
+import ssl
 import struct
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox
 import xml.etree.ElementTree as ET
@@ -16,6 +23,117 @@ import zipfile
 import socketio
 
 APP_VERSION = "1.0.8"
+
+
+def install_websocket_ssl_lock():
+    """Serialize recv/send on ssl.SSLSocket in websocket-client.
+
+    python-engineio runs _read_loop_websocket and _write_loop concurrently on
+    the same websocket-client WebSocket. OpenSSL 3.x SSLSocket is not
+    thread-safe for simultaneous SSL_read + SSL_write, causing sporadic
+    'Connection to remote host was lost' drops (notably during rtt_ping ACKs).
+    """
+    try:
+        import websocket._core as wc
+        from websocket._exceptions import (
+            WebSocketConnectionClosedException,
+            WebSocketTimeoutException,
+        )
+    except Exception:
+        return
+
+    if getattr(wc.WebSocket, "_gsd_ssl_lock_patched", False):
+        return
+
+    orig_recv = wc.WebSocket._recv
+    orig_send = wc.WebSocket._send
+
+    def _get_lock(ws):
+        lock = getattr(ws, "_gsd_ssl_io_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            ws._gsd_ssl_io_lock = lock
+        return lock
+
+    def _safe_recv(self, bufsize):
+        sock = self.sock
+        if not isinstance(sock, ssl.SSLSocket):
+            return orig_recv(self, bufsize)
+        lock = _get_lock(self)
+        try:
+            timeout = sock.gettimeout()
+        except OSError:
+            raise WebSocketConnectionClosedException("socket is already closed.")
+        deadline = (time.monotonic() + timeout) if timeout is not None else None
+        while True:
+            with lock:
+                if self.sock is not sock or not self.sock:
+                    raise WebSocketConnectionClosedException("socket is already closed.")
+                try:
+                    if sock.pending() > 0:
+                        data = sock.recv(bufsize)
+                        if not data:
+                            raise WebSocketConnectionClosedException("Connection to remote host was lost.")
+                        return data
+                except ssl.SSLEOFError:
+                    raise WebSocketConnectionClosedException("Connection to remote host was lost.")
+                except OSError:
+                    raise WebSocketConnectionClosedException("socket is already closed.")
+
+            wait = 0.02
+            if deadline is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise WebSocketTimeoutException("Connection timed out")
+                wait = min(wait, rem)
+
+            try:
+                readable, _, _ = select.select([sock], [], [], wait)
+            except (OSError, ValueError):
+                raise WebSocketConnectionClosedException("socket is already closed.")
+            if not readable:
+                continue
+
+            with lock:
+                if self.sock is not sock or not self.sock:
+                    raise WebSocketConnectionClosedException("socket is already closed.")
+                try:
+                    prev_timeout = sock.gettimeout()
+                except OSError:
+                    raise WebSocketConnectionClosedException("socket is already closed.")
+                try:
+                    sock.settimeout(0.0)
+                    data = sock.recv(bufsize)
+                except (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError):
+                    continue
+                except ssl.SSLEOFError:
+                    raise WebSocketConnectionClosedException("Connection to remote host was lost.")
+                except OSError as exc:
+                    if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                        continue
+                    raise
+                finally:
+                    try:
+                        sock.settimeout(prev_timeout)
+                    except OSError:
+                        pass
+                if not data:
+                    raise WebSocketConnectionClosedException("Connection to remote host was lost.")
+                return data
+
+    def _safe_send(self, data):
+        sock = self.sock
+        if not isinstance(sock, ssl.SSLSocket):
+            return orig_send(self, data)
+        with _get_lock(self):
+            return orig_send(self, data)
+
+    wc.WebSocket._recv = _safe_recv
+    wc.WebSocket._send = _safe_send
+    wc.WebSocket._gsd_ssl_lock_patched = True
+
+
+install_websocket_ssl_lock()
 
 
 def resource_path(relative_path: str) -> str:
@@ -68,6 +186,16 @@ DEFAULT_TIMER = 180
 BACKUPRAM_DAMAGE_OFFSET = 0x160C
 BACKUPRAM_TIMER_OFFSET = 0x1610
 BACKUPRAM_TIMER_VALUES = {120: 0, 150: 1, 180: 2, 210: 3}
+
+P2P_DEFAULT_PORT = 12460
+P2P_MAX_NODES = 4
+P2P_PROBE_MAGIC = b"GSDP"
+P2P_PKT_PING = 1
+P2P_PKT_PONG = 2
+P2P_PKT_STRUCT = struct.Struct("<4sBBHQ")
+P2P_SAMPLE_WINDOW = 5
+P2P_PROBE_INTERVAL_S = 1.5
+P2P_UNREACHABLE_AFTER_S = 4.5
 
 # Same directory as the .exe (or script)
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.abspath(".")
@@ -255,6 +383,322 @@ def validate_targets(targets: str):
         validate_ip_or_ip_port(entry)
 
 
+def parse_target_host_port(entry: str) -> tuple[str, int | None]:
+    cleaned = str(entry or "").strip()
+    try:
+        ipaddress.ip_address(cleaned)
+        return cleaned, None
+    except ValueError:
+        pass
+    if ":" not in cleaned:
+        return cleaned, None
+    host_part, port_part = cleaned.rsplit(":", 1)
+    host = host_part.strip("[]")
+    if port_part.isdigit():
+        port = int(port_part)
+        if 1 <= port <= 65535:
+            return host, port
+    return host, None
+
+
+def read_configured_eth_port() -> int:
+    try:
+        if not os.path.exists(CONFIG_XML):
+            return 0
+        tree = ET.parse(CONFIG_XML)
+        pref = tree.getroot().find("./Preference[@Name='ps2.arcade.ethernet.port']")
+        if pref is not None and pref.get("Value"):
+            val = int(pref.get("Value"))
+            if 1 <= val <= 65535:
+                return val
+    except Exception:
+        pass
+    return 0
+
+
+class P2PProber:
+    """Direct UDP peer prober active while in a Direct P2P room (closed before Play.exe launches)."""
+
+    def __init__(self, on_update):
+        self._on_update = on_update
+        self._lock = threading.Lock()
+        self._stop_evt = threading.Event()
+        self._wakeup_evt = threading.Event()
+        self._sock: socket.socket | None = None
+        self._local_port = 0
+        self._rx_thread: threading.Thread | None = None
+        self._tx_thread: threading.Thread | None = None
+        self._room_id: str | None = None
+        self._self_slot: int | None = None
+        self._peers: dict[str, dict] = {}
+        self._inflight: dict[tuple[int, int], tuple[str, float]] = {}
+        self._seq = 0
+        self._last_reported: dict[str, tuple[str, int | None]] = {}
+
+    def _bind_socket(self, preferred_port: int | None) -> tuple[socket.socket, int]:
+        candidates = []
+        if preferred_port and 1 <= preferred_port <= 65535:
+            candidates.append(preferred_port)
+        cfg_port = read_configured_eth_port()
+        if cfg_port and cfg_port not in candidates:
+            candidates.append(cfg_port)
+        for offset in range(P2P_MAX_NODES):
+            p = P2P_DEFAULT_PORT + offset
+            if p not in candidates:
+                candidates.append(p)
+        candidates.append(0)
+
+        last_err = None
+        for port in candidates:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                s.bind(("0.0.0.0", port))
+                s.settimeout(0.2)
+                return s, s.getsockname()[1]
+            except OSError as e:
+                last_err = e
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        raise OSError(f"Failed to bind P2P probe socket: {last_err}")
+
+    def start_or_update(self, room_id: str, self_slot: int, self_target: str, peers: list[dict]):
+        _, target_port = parse_target_host_port(self_target)
+        need_rebind = False
+        with self._lock:
+            if self._sock is None or self._room_id != room_id:
+                need_rebind = True
+            elif target_port and target_port != self._local_port:
+                need_rebind = True
+
+        if need_rebind:
+            self.stop()
+            try:
+                sock, bound_port = self._bind_socket(target_port)
+            except OSError:
+                return
+            with self._lock:
+                self._stop_evt.clear()
+                self._wakeup_evt.clear()
+                self._sock = sock
+                self._local_port = bound_port
+                self._room_id = room_id
+                self._self_slot = self_slot
+                self._peers = {}
+                self._inflight = {}
+                self._last_reported = {}
+
+        with self._lock:
+            self._room_id = room_id
+            self._self_slot = self_slot
+            new_peers: dict[str, dict] = {}
+            for p in peers:
+                pid = str(p.get("id") or "")
+                slot = p.get("slot")
+                target = str(p.get("target") or "").strip()
+                if not pid or not isinstance(slot, int) or not target:
+                    continue
+                host, port = parse_target_host_port(target)
+                prev = self._peers.get(pid)
+                if prev and prev["host"] == host and prev["port"] == port:
+                    prev["slot"] = slot
+                    new_peers[pid] = prev
+                else:
+                    new_peers[pid] = {
+                        "id": pid,
+                        "slot": slot,
+                        "host": host,
+                        "port": port,
+                        "samples": collections.deque(maxlen=P2P_SAMPLE_WINDOW),
+                        "rtt_ms": None,
+                        "rtt_p75_ms": None,
+                        "sent_count": 0,
+                        "last_pong": 0.0,
+                        "status": "probing",
+                    }
+            self._peers = new_peers
+            self._wakeup_evt.set()
+
+            if self._rx_thread is None or not self._rx_thread.is_alive():
+                self._rx_thread = threading.Thread(target=self._rx_loop, daemon=True)
+                self._rx_thread.start()
+            if self._tx_thread is None or not self._tx_thread.is_alive():
+                self._tx_thread = threading.Thread(target=self._tx_loop, daemon=True)
+                self._tx_thread.start()
+
+        self._emit_if_changed(force=True)
+
+    def stop(self):
+        self._stop_evt.set()
+        self._wakeup_evt.set()
+        with self._lock:
+            sock = self._sock
+            self._sock = None
+            self._local_port = 0
+            self._room_id = None
+            self._self_slot = None
+            self._peers = {}
+            self._inflight = {}
+            self._last_reported = {}
+            rx = self._rx_thread
+            tx = self._tx_thread
+            self._rx_thread = None
+            self._tx_thread = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        for th in (rx, tx):
+            if th is not None and th.is_alive() and th is not threading.current_thread():
+                th.join(timeout=0.3)
+
+    def _peer_destinations(self, host: str, port: int | None, local_port: int) -> list[tuple[str, int]]:
+        if port is not None:
+            return [(host, port)]
+        if host == "127.0.0.1":
+            return [
+                (host, P2P_DEFAULT_PORT + off)
+                for off in range(P2P_MAX_NODES)
+                if (P2P_DEFAULT_PORT + off) != local_port
+            ]
+        return [(host, P2P_DEFAULT_PORT)]
+
+    def _send_pings(self):
+        now = time.monotonic()
+        with self._lock:
+            sock = self._sock
+            local_port = self._local_port
+            if sock is None or not self._peers:
+                return
+            # Prune stale inflight entries (>5s)
+            stale_keys = [k for k, (_, ts) in self._inflight.items() if now - ts > 5.0]
+            for k in stale_keys:
+                del self._inflight[k]
+
+            to_send = []
+            for pid, peer in self._peers.items():
+                self._seq = (self._seq + 1) & 0xFFFF
+                token = random.getrandbits(64)
+                pkt = P2P_PKT_STRUCT.pack(P2P_PROBE_MAGIC, P2P_PKT_PING, 1, self._seq, token)
+                self._inflight[(self._seq, token)] = (pid, now)
+                peer["sent_count"] += 1
+                if peer["sent_count"] >= 3 and (
+                    peer["last_pong"] == 0.0 or (now - peer["last_pong"]) > P2P_UNREACHABLE_AFTER_S
+                ):
+                    peer["status"] = "unreachable"
+                    peer["rtt_ms"] = None
+                    peer["rtt_p75_ms"] = None
+                    peer["samples"].clear()
+                for dst in self._peer_destinations(peer["host"], peer["port"], local_port):
+                    to_send.append((pkt, dst))
+
+        for pkt, dst in to_send:
+            try:
+                sock.sendto(pkt, dst)
+            except OSError:
+                pass
+
+    def _tx_loop(self):
+        # Quick initial burst so P2P pings appear within <0.5s of joining
+        for wait_s in (0.05, 0.35):
+            if self._stop_evt.wait(wait_s):
+                return
+            self._send_pings()
+            self._emit_if_changed()
+
+        while not self._stop_evt.is_set():
+            self._wakeup_evt.wait(P2P_PROBE_INTERVAL_S)
+            self._wakeup_evt.clear()
+            if self._stop_evt.is_set():
+                return
+            self._send_pings()
+            self._emit_if_changed()
+
+    def _rx_loop(self):
+        while not self._stop_evt.is_set():
+            with self._lock:
+                sock = self._sock
+            if sock is None:
+                return
+            try:
+                data, src_addr = sock.recvfrom(256)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+
+            if len(data) != P2P_PKT_STRUCT.size:
+                continue
+            magic, pkt_type, ver, seq, token = P2P_PKT_STRUCT.unpack(data)
+            if magic != P2P_PROBE_MAGIC or ver != 1:
+                continue
+
+            if pkt_type == P2P_PKT_PING:
+                reply = P2P_PKT_STRUCT.pack(P2P_PROBE_MAGIC, P2P_PKT_PONG, 1, seq, token)
+                try:
+                    sock.sendto(reply, src_addr)
+                except OSError:
+                    pass
+            elif pkt_type == P2P_PKT_PONG:
+                now = time.monotonic()
+                updated = False
+                with self._lock:
+                    info = self._inflight.pop((seq, token), None)
+                    if info is not None:
+                        pid, sent_at = info
+                        peer = self._peers.get(pid)
+                        if peer is not None:
+                            rtt_ms = max(0.0, (now - sent_at) * 1000.0)
+                            peer["samples"].append(rtt_ms)
+                            ordered = sorted(peer["samples"])
+                            median = ordered[len(ordered) // 2]
+                            p75 = ordered[min(len(ordered) - 1, int((len(ordered) - 1) * 0.75))]
+                            peer["rtt_ms"] = int(round(median))
+                            peer["rtt_p75_ms"] = int(round(p75))
+                            peer["last_pong"] = now
+                            peer["status"] = "ok"
+                            updated = True
+                if updated:
+                    self._emit_if_changed()
+
+    def _emit_if_changed(self, force: bool = False):
+        with self._lock:
+            room_id = self._room_id
+            if not room_id:
+                return
+            changed = force
+            by_slot: dict[int, dict] = {}
+            report_by_id: dict[str, dict | None] = {}
+            next_reported: dict[str, tuple[str, int | None]] = {}
+
+            for pid, peer in self._peers.items():
+                status = peer["status"]
+                rtt_ms = peer["rtt_ms"]
+                rtt_p75 = peer["rtt_p75_ms"]
+                by_slot[peer["slot"]] = {"status": status, "rttMs": rtt_ms}
+                report_by_id[pid] = {"rttMs": rtt_ms, "rttP75Ms": rtt_p75} if status == "ok" and rtt_ms is not None else None
+                next_reported[pid] = (status, rtt_ms)
+
+                prev = self._last_reported.get(pid)
+                if prev is None or prev[0] != status:
+                    changed = True
+                elif (prev[1] is None) != (rtt_ms is None):
+                    changed = True
+                elif prev[1] is not None and rtt_ms is not None and abs(prev[1] - rtt_ms) >= 5:
+                    changed = True
+
+            if set(next_reported.keys()) != set(self._last_reported.keys()):
+                changed = True
+
+            if not changed:
+                return
+            self._last_reported = next_reported
+
+        self._on_update(room_id, by_slot, report_by_id)
+
+
 def copy_backupram(
     slot: int,
     room_size: int,
@@ -305,7 +749,7 @@ def set_preference(root: ET.Element, name: str, pref_type: str, value: str):
         )
 
 
-def update_config_xml(targets: str):
+def update_config_xml(targets: str, lockstep_delay: int = 0):
     if os.path.exists(CONFIG_XML):
         tree = ET.parse(CONFIG_XML)
         root = tree.getroot()
@@ -314,7 +758,9 @@ def update_config_xml(targets: str):
         root = ET.Element("Config")
         tree = ET.ElementTree(root)
 
+    safe_delay = max(0, min(24, int(lockstep_delay))) if isinstance(lockstep_delay, int) and not isinstance(lockstep_delay, bool) else 0
     set_preference(root, "ps2.arcade.ethernet.target", "string", targets)
+    set_preference(root, "ps2.arcade.lockstep.delay", "integer", str(safe_delay))
     set_preference(root, "ui.pausewhenfocuslost", "boolean", "false")
 
     ET.indent(tree, space="\t")
@@ -328,6 +774,7 @@ def launch_play(
     game_id: str = DEFAULT_GAME,
     damage_level: int = DEFAULT_DAMAGE_LEVEL,
     timer: int = DEFAULT_TIMER,
+    lockstep_delay: int = 0,
 ):
     validate_game_id(game_id)
     validate_targets(targets)
@@ -340,7 +787,7 @@ def launch_play(
     if room_size is None:
         room_size = len(targets.split(",")) + 1
     copy_backupram(slot, room_size, game_id, damage_level=damage_level, timer=timer)
-    update_config_xml(targets)
+    update_config_xml(targets, lockstep_delay=lockstep_delay)
     subprocess.Popen(
         [PLAY_EXE, "--arcade", game_id],
         cwd=APP_DIR,
@@ -361,6 +808,9 @@ class LobbyApp:
         self.rooms_data = []
         self.play_version = get_play_version()
         self._last_connect_error = None
+        self.p2p_self_slot: int | None = None
+        self.p2p_peer_status: dict[int, dict] = {}
+        self.p2p_prober = P2PProber(self._on_p2p_probe_update)
 
         self._build_ui()
         self._bind_socket_events()
@@ -515,7 +965,14 @@ class LobbyApp:
         @self.sio.on("joined_room")
         def on_joined(data):
             room_id = data["roomId"]
-            self.root.after(0, lambda r=room_id: self._on_joined_room(r))
+            use_relay = data.get("useRelay")
+            self_slot = data.get("selfSlot")
+            self.root.after(0, lambda r=room_id, u=use_relay, s=self_slot: self._on_joined_room(r, u, s))
+
+        @self.sio.on("p2p_peers")
+        def on_p2p_peers(data):
+            if isinstance(data, dict):
+                self.root.after(0, lambda d=data: self._on_p2p_peers(d))
 
         @self.sio.on("left_room")
         def on_left():
@@ -524,6 +981,10 @@ class LobbyApp:
         @self.sio.on("error_msg")
         def on_error(msg):
             self.root.after(0, lambda: messagebox.showwarning("Lobby", msg))
+
+        @self.sio.on("rtt_ping")
+        def on_rtt_ping(_payload=None):
+            return True
 
         @self.sio.on("launch_game")
         def on_launch(data):
@@ -634,6 +1095,9 @@ class LobbyApp:
         self.join_btn.config(state="normal")
 
     def _on_disconnected(self):
+        self.p2p_prober.stop()
+        self.p2p_self_slot = None
+        self.p2p_peer_status = {}
         self.current_room = None
         self.connected_game = None
         self.status_var.set("Disconnected")
@@ -712,12 +1176,51 @@ class LobbyApp:
     def toggle_ready(self):
         self.sio.emit("toggle_ready")
 
-    def _on_joined_room(self, room_id: str):
+    def _on_joined_room(self, room_id: str, use_relay=None, self_slot=None):
         self.current_room = room_id
+        if use_relay is True:
+            self.p2p_prober.stop()
+            self.p2p_self_slot = None
+            self.p2p_peer_status = {}
+        elif isinstance(self_slot, int):
+            self.p2p_self_slot = self_slot
         self.leave_btn.config(state="normal")
         self.status_var.set(f"Joined room: {room_id}")
 
+    def _on_p2p_peers(self, data: dict):
+        room_id = data.get("roomId")
+        self_slot = data.get("selfSlot")
+        self_target = str(data.get("selfTarget") or "")
+        peers = data.get("peers")
+        if not room_id or room_id != self.current_room or not isinstance(peers, list):
+            self.p2p_prober.stop()
+            self.p2p_self_slot = None
+            self.p2p_peer_status = {}
+            return
+        if isinstance(self_slot, int):
+            self.p2p_self_slot = self_slot
+        self.p2p_prober.start_or_update(room_id, self.p2p_self_slot or 1, self_target, peers)
+
+    def _on_p2p_probe_update(self, room_id: str, by_slot: dict[int, dict], report_by_id: dict[str, dict | None]):
+        if self.sio.connected:
+            try:
+                self.sio.emit("p2p_rtts", {"roomId": room_id, "rtts": report_by_id})
+            except Exception:
+                pass
+        self.root.after(0, lambda r=room_id, bs=by_slot: self._apply_p2p_probe_ui(r, bs))
+
+    def _apply_p2p_probe_ui(self, room_id: str, by_slot: dict[int, dict]):
+        if room_id != self.current_room:
+            return
+        self.p2p_peer_status = by_slot
+        active_room = next((r for r in self.rooms_data if r["id"] == self.current_room), None)
+        if active_room is not None:
+            self._render_active_room(active_room)
+
     def _on_left_room(self):
+        self.p2p_prober.stop()
+        self.p2p_self_slot = None
+        self.p2p_peer_status = {}
         self.current_room = None
         self.leave_btn.config(state="disabled")
         self.ready_btn.config(
@@ -757,34 +1260,60 @@ class LobbyApp:
         self.rooms_data = filtered_rooms
 
         if active_room:
-            max_p = active_room.get("maxPlayers", 4)
-            mode = "Relay" if active_room.get("useRelay") else "P2P"
-            dmg = active_room.get("damageLevel", DEFAULT_DAMAGE_LEVEL)
-            tmr = active_room.get("timer", DEFAULT_TIMER)
-            room_hash = active_room.get("romHash")
-            hash_tag = f"  [{room_hash}]" if room_hash else ""
-            lines = [
-                f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]{hash_tag}"
-            ]
-            for p in active_room["players"]:
-                state = "READY" if p["ready"] else "..."
-                lines.append(f"  P{p['slot']}: {p['name']} [{state}]")
-            self.players_label.config(text="\n".join(lines))
-
-            if active_room["count"] == max_p:
-                self.ready_btn.config(state="normal", text="READY", bg="#2e7d32", fg="white")
-            else:
-                self.ready_btn.config(
-                    state="disabled",
-                    text=f"WAITING FOR PLAYERS ({active_room['count']}/{max_p})...",
-                    bg="#cccccc",
-                    fg="#666666",
-                )
+            self._render_active_room(active_room)
         elif self.current_room is not None:
             self._on_left_room()
 
+    def _render_active_room(self, active_room: dict):
+        max_p = active_room.get("maxPlayers", 4)
+        use_relay = bool(active_room.get("useRelay"))
+        mode = "Relay" if use_relay else "P2P"
+        dmg = active_room.get("damageLevel", DEFAULT_DAMAGE_LEVEL)
+        tmr = active_room.get("timer", DEFAULT_TIMER)
+        room_hash = active_room.get("romHash")
+        hash_tag = f"  [{room_hash}]" if room_hash else ""
+        lines = [
+            f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]{hash_tag}"
+        ]
+        for p in active_room["players"]:
+            state = "READY" if p["ready"] else "..."
+            net_tag = ""
+            if use_relay:
+                rtt_ms = p.get("rttMs")
+                if isinstance(rtt_ms, (int, float)) and not isinstance(rtt_ms, bool):
+                    net_tag = f" ({int(round(rtt_ms))}ms)"
+            else:
+                slot = p.get("slot")
+                if slot == self.p2p_self_slot:
+                    net_tag = " (You)"
+                else:
+                    probe = self.p2p_peer_status.get(slot)
+                    if probe:
+                        st = probe.get("status")
+                        prtt = probe.get("rttMs")
+                        if st == "ok" and isinstance(prtt, (int, float)):
+                            net_tag = f" ({int(round(prtt))}ms)"
+                        elif st == "unreachable":
+                            net_tag = " (unreachable)"
+                        else:
+                            net_tag = " (probing...)"
+            lines.append(f"  P{p['slot']}: {p['name']}{net_tag} [{state}]")
+        self.players_label.config(text="\n".join(lines))
+
+        if active_room["count"] == max_p:
+            self.ready_btn.config(state="normal", text="READY", bg="#2e7d32", fg="white")
+        else:
+            self.ready_btn.config(
+                state="disabled",
+                text=f"WAITING FOR PLAYERS ({active_room['count']}/{max_p})...",
+                bg="#cccccc",
+                fg="#666666",
+            )
+
     def _handle_launch(self, data):
         try:
+            # Release Direct P2P probe UDP port immediately before Play.exe binds it
+            self.p2p_prober.stop()
             if not isinstance(data, dict):
                 raise ValueError("Malformed launch payload")
             slot = data["slot"]
@@ -813,13 +1342,24 @@ class LobbyApp:
                     raise ValueError(
                         f"ROM mismatch before launch (room uses {expected_rom_hash}, yours is {actual_rom_hash})."
                     )
+            raw_delay = data.get("lockstepDelay", 0)
+            lockstep_delay = max(0, min(24, raw_delay)) if isinstance(raw_delay, int) and not isinstance(raw_delay, bool) else 0
             self.status_var.set(f"Launching {game_id} (D{damage_level}/{timer}s) as P{slot} -> {targets}")
-            launch_play(slot, targets, room_size, game_id, damage_level=damage_level, timer=timer)
+            launch_play(
+                slot,
+                targets,
+                room_size,
+                game_id,
+                damage_level=damage_level,
+                timer=timer,
+                lockstep_delay=lockstep_delay,
+            )
         except Exception as e:
             messagebox.showerror("Launch Failed", str(e))
             self.status_var.set("Launch failed")
 
     def on_close(self):
+        self.p2p_prober.stop()
         if self.sio.connected:
             self.sio.disconnect()
         self.root.destroy()
