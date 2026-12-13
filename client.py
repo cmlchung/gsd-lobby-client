@@ -22,7 +22,7 @@ import zipfile
 
 import socketio
 
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.0.10-beta.1"
 
 
 def install_websocket_ssl_lock():
@@ -1145,10 +1145,26 @@ class LobbyApp:
 
     def join_room(self):
         game_id = self.connected_game or self.game_var.get() or DEFAULT_GAME
+        room_id = self.room_var.get().strip()
         self.play_version = get_play_version()
         self.play_ver_var.set(self.play_version)
+        existing = next((r for r in self.rooms_data if r.get("id") == room_id), None)
+        if existing:
+            room_play_ver = existing.get("playVersion")
+            if (
+                room_play_ver
+                and room_play_ver != "unknown"
+                and not room_play_ver.endswith("+")
+                and self.play_version
+                and room_play_ver != self.play_version
+            ):
+                messagebox.showwarning(
+                    "Play! Version Mismatch",
+                    f'Room "{room_id}" requires Play! {room_play_ver}, but you have {self.play_version}.',
+                )
+                return
         payload = {
-            "roomId": self.room_var.get().strip(),
+            "roomId": room_id,
             "name": self.name_var.get().strip() or "Player",
             "ip": self.ip_var.get().strip(),
             "maxPlayers": int(self.max_players_var.get()),
@@ -1242,17 +1258,26 @@ class LobbyApp:
                 continue
             filtered_rooms.append(r)
             max_p = r.get("maxPlayers", 4)
+            play_ver = r.get("playVersion") or "unknown"
             mode = "Relay" if r.get("useRelay") else "P2P"
             dmg = r.get("damageLevel", DEFAULT_DAMAGE_LEVEL)
             tmr = r.get("timer", DEFAULT_TIMER)
             room_hash = r.get("romHash")
-            mismatch = bool(room_hash and self.rom_hash and room_hash != self.rom_hash)
-            hash_tag = f"  [{room_hash} !]" if mismatch else (f"  [{room_hash}]" if room_hash else "")
+            hash_mismatch = bool(room_hash and self.rom_hash and room_hash != self.rom_hash)
+            ver_mismatch = bool(
+                play_ver
+                and play_ver != "unknown"
+                and not play_ver.endswith("+")
+                and self.play_version
+                and play_ver != self.play_version
+            )
+            hash_tag = f"  [{room_hash} !]" if hash_mismatch else (f"  [{room_hash}]" if room_hash else "")
+            ver_tag = f"  [Play! {play_ver} !]" if ver_mismatch else f"  [Play! {play_ver}]"
             idx = self.rooms_list.size()
             self.rooms_list.insert(
-                tk.END, f"{r['id']}  ({r['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]{hash_tag}"
+                tk.END, f"{r['id']}  ({r['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]{hash_tag}{ver_tag}"
             )
-            if mismatch:
+            if hash_mismatch or ver_mismatch:
                 self.rooms_list.itemconfig(idx, fg="#888888")
             if r["id"] == self.current_room:
                 active_room = r
@@ -1266,6 +1291,7 @@ class LobbyApp:
 
     def _render_active_room(self, active_room: dict):
         max_p = active_room.get("maxPlayers", 4)
+        play_ver = active_room.get("playVersion") or "unknown"
         use_relay = bool(active_room.get("useRelay"))
         mode = "Relay" if use_relay else "P2P"
         dmg = active_room.get("damageLevel", DEFAULT_DAMAGE_LEVEL)
@@ -1273,7 +1299,7 @@ class LobbyApp:
         room_hash = active_room.get("romHash")
         hash_tag = f"  [{room_hash}]" if room_hash else ""
         lines = [
-            f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]{hash_tag}"
+            f"Room: {active_room['id']} ({active_room['count']}/{max_p})  [{mode}]  [Dmg {dmg} | {tmr}s]{hash_tag}  [Play! {play_ver}]"
         ]
         for p in active_room["players"]:
             state = "READY" if p["ready"] else "..."
