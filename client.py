@@ -22,7 +22,7 @@ import zipfile
 
 import socketio
 
-APP_VERSION = "1.0.10"
+APP_VERSION = "1.0.11-beta.1"
 
 
 def install_websocket_ssl_lock():
@@ -749,7 +749,31 @@ def set_preference(root: ET.Element, name: str, pref_type: str, value: str):
         )
 
 
-def update_config_xml(targets: str, lockstep_delay: int = 0):
+def sanitize_delay_steps(raw_steps) -> str | None:
+    if not isinstance(raw_steps, str):
+        return None
+    cleaned = []
+    for part in raw_steps.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        pieces = part.split(":")
+        if len(pieces) != 2 or not pieces[0].isdigit() or not pieces[1].isdigit():
+            return None
+        rtt = int(pieces[0])
+        delay = int(pieces[1])
+        if rtt > 5000 or delay < 2 or delay > 24:
+            return None
+        cleaned.append(f"{rtt}:{delay}")
+    return ",".join(cleaned)
+
+
+def update_config_xml(
+    targets: str,
+    lockstep_delay: int = 0,
+    rollback_frames: int | None = None,
+    delay_steps: str | None = None,
+):
     if os.path.exists(CONFIG_XML):
         tree = ET.parse(CONFIG_XML)
         root = tree.getroot()
@@ -761,6 +785,11 @@ def update_config_xml(targets: str, lockstep_delay: int = 0):
     safe_delay = max(0, min(24, int(lockstep_delay))) if isinstance(lockstep_delay, int) and not isinstance(lockstep_delay, bool) else 0
     set_preference(root, "ps2.arcade.ethernet.target", "string", targets)
     set_preference(root, "ps2.arcade.lockstep.delay", "integer", str(safe_delay))
+    if isinstance(rollback_frames, int) and not isinstance(rollback_frames, bool):
+        safe_rb = max(0, min(8, int(rollback_frames)))
+        set_preference(root, "ps2.arcade.rollback.frames", "integer", str(safe_rb))
+    if delay_steps is not None:
+        set_preference(root, "ps2.arcade.lockstep.steps", "string", delay_steps)
     set_preference(root, "ui.pausewhenfocuslost", "boolean", "false")
 
     ET.indent(tree, space="\t")
@@ -775,6 +804,8 @@ def launch_play(
     damage_level: int = DEFAULT_DAMAGE_LEVEL,
     timer: int = DEFAULT_TIMER,
     lockstep_delay: int = 0,
+    rollback_frames: int | None = None,
+    delay_steps: str | None = None,
 ):
     validate_game_id(game_id)
     validate_targets(targets)
@@ -787,7 +818,12 @@ def launch_play(
     if room_size is None:
         room_size = len(targets.split(",")) + 1
     copy_backupram(slot, room_size, game_id, damage_level=damage_level, timer=timer)
-    update_config_xml(targets, lockstep_delay=lockstep_delay)
+    update_config_xml(
+        targets,
+        lockstep_delay=lockstep_delay,
+        rollback_frames=rollback_frames,
+        delay_steps=delay_steps,
+    )
     subprocess.Popen(
         [PLAY_EXE, "--arcade", game_id],
         cwd=APP_DIR,
@@ -1370,6 +1406,9 @@ class LobbyApp:
                     )
             raw_delay = data.get("lockstepDelay", 0)
             lockstep_delay = max(0, min(24, raw_delay)) if isinstance(raw_delay, int) and not isinstance(raw_delay, bool) else 0
+            raw_rb = data.get("rollbackFrames")
+            rollback_frames = max(0, min(8, raw_rb)) if isinstance(raw_rb, int) and not isinstance(raw_rb, bool) else None
+            delay_steps = sanitize_delay_steps(data.get("delaySteps"))
             self.status_var.set(f"Launching {game_id} (D{damage_level}/{timer}s) as P{slot} -> {targets}")
             launch_play(
                 slot,
@@ -1379,6 +1418,8 @@ class LobbyApp:
                 damage_level=damage_level,
                 timer=timer,
                 lockstep_delay=lockstep_delay,
+                rollback_frames=rollback_frames,
+                delay_steps=delay_steps,
             )
         except Exception as e:
             messagebox.showerror("Launch Failed", str(e))
