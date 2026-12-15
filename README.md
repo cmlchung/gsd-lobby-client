@@ -8,13 +8,22 @@ When a room is full and all players ready up, GSD Lobby automatically configures
 
 ## Setup
 
-1. Download and unzip the latest **Play!** emulator (with online play support) from [this page](https://github.com/cmlchung/Play-/releases).
-2. Launch `Play.exe` once and close it. This creates the `Play Data Files` folder under your `Documents` directory.
+1. Download and extract the latest release zip from the [Releases](../../releases) page. It bundles both `GSDLobby.exe` and the compatible **Play!** emulator (`Play.exe`).
+2. Launch `Play.exe` once to create the `Play Data Files` folder under your `Documents` directory. While it is open, you can also configure your controls under **Options → Controller Manager...** using the mapping below, then close `Play.exe`:
+
+   | Play! Button | In-Game Action |
+   | :--- | :--- |
+   | **Cross** | Beam *(Button 1)* |
+   | **Circle** | Melee *(Button 2)* |
+   | **Triangle** | Booster *(Button 3)* |
+   | **Square** | Target Lock *(Button 4)* |
+
+   *(Optional 2-button and 3-button combo bindings for Cross / Circle / Triangle / Square are also available in Controller Manager.)*
 3. Press `Win + R`, paste `shell:personal\Play Data Files\arcaderoms`, and press **Enter** to open the folder. Place the game files inside:
    - `gundzaft2.zip`
    - `gundzaft2\gsd1dvd0.chd`
-4. Download and extract `GSDLobby.exe` from the [Releases](../../releases) page.
-5. Place `GSDLobby.exe` in the **same folder as `Play.exe`**.
+
+> **Note:** Keep `GSDLobby.exe` and `Play.exe` together in the extracted folder.
 
 ---
 
@@ -99,7 +108,6 @@ If 2–3 players are on the **same home network** and playing Direct P2P with re
 
 ## Troubleshooting
 
-- **`Play.exe not found`**: Make sure `GSDLobby.exe` is in the exact same directory as `Play.exe`.
-- **`Outdated Play!` error**: Download the latest compatible build from [Play- Releases](https://github.com/cmlchung/Play-/releases).
+- **`Play.exe not found`**: Make sure you extracted the entire release zip and kept `GSDLobby.exe` in the same folder as `Play.exe`.
+- **`Outdated client` or `Outdated Play!` error**: Download and extract the latest release zip from the [Releases](../../releases) page (it bundles both the latest `GSDLobby.exe` and the matching `Play.exe`).
 - **Stuck on network sync / cabinet link screen**: Make sure **Play!** is allowed through Windows Firewall. If using **Direct P2P**, verify **UDP 12460** (or `12461`–`12462`) is forwarded on every player's router—or switch the room to **Relay** mode.
-- **Outdated client error**: Download the latest release of `GSDLobby.exe` from the [Releases](../../releases) page.

@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import random
+import re
 import select
 import socket
 import ssl
@@ -17,12 +18,13 @@ import threading
 import time
 import tkinter as tk
 from tkinter import messagebox
+import webbrowser
 import xml.etree.ElementTree as ET
 import zipfile
 
 import socketio
 
-APP_VERSION = "1.0.11-beta.1"
+APP_VERSION = "1.0.11"
 
 
 def install_websocket_ssl_lock():
@@ -1016,7 +1018,7 @@ class LobbyApp:
 
         @self.sio.on("error_msg")
         def on_error(msg):
-            self.root.after(0, lambda: messagebox.showwarning("Lobby", msg))
+            self.root.after(0, lambda m=str(msg): self._show_dialog("Lobby", m, is_error=False))
 
         @self.sio.on("rtt_ping")
         def on_rtt_ping(_payload=None):
@@ -1111,13 +1113,62 @@ class LobbyApp:
         self.rom_hash = rom_hash
         self.rom_hash_var.set(f"ROM: {rom_hash}" if rom_hash else "ROM: missing")
 
+    def _show_dialog(self, title: str, msg: str, is_error: bool = False):
+        url_re = re.compile(r"https://[^\s]+")
+        if not url_re.search(msg):
+            if is_error:
+                messagebox.showerror(title, msg)
+            else:
+                messagebox.showwarning(title, msg)
+            return
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title(title)
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        dlg.grab_set()
+
+        frame = tk.Frame(dlg, padx=16, pady=12)
+        frame.pack(fill="both", expand=True)
+
+        lines = msg.splitlines()
+        for line in lines:
+            m = url_re.search(line)
+            if m and m.group(0) == line.strip():
+                url = m.group(0)
+                link = tk.Label(
+                    frame,
+                    text=url,
+                    fg="#0066cc",
+                    cursor="hand2",
+                    font=("Segoe UI", 9, "underline"),
+                    justify="left",
+                )
+                link.pack(anchor="w", pady=(2, 2))
+                link.bind("<Button-1>", lambda _e, u=url: webbrowser.open(u))
+            else:
+                lbl = tk.Label(frame, text=line, justify="left", wraplength=420)
+                lbl.pack(anchor="w")
+
+        btn = tk.Button(frame, text="OK", width=10, command=dlg.destroy)
+        btn.pack(pady=(12, 0))
+        dlg.bind("<Return>", lambda _e: dlg.destroy())
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
+
+        dlg.update_idletasks()
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - dlg.winfo_width()) // 2)
+        y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - dlg.winfo_height()) // 2)
+        dlg.geometry(f"+{x}+{y}")
+        btn.focus_set()
+        self.root.wait_window(dlg)
+
     def _connect_failed(self, err: str):
         self.connected_game = None
         self.status_var.set("Connection failed")
         self.conn_btn.config(state="normal", text="Connect")
         self.game_menu.config(state="normal")
         self._refresh_rom_hash_preview()
-        messagebox.showerror("Connection Error", err)
+        self._show_dialog("Connection Error", err, is_error=True)
 
     def _on_connected(self):
         game_id = self.connected_game or self.game_var.get() or DEFAULT_GAME
