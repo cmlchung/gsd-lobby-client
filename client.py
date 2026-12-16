@@ -1294,6 +1294,25 @@ class LobbyBridge:
         self._sio.emit("leave_room")
         return {"ok": True}
 
+    def updateRoomSettings(self, payload):
+        if not self._sio.connected or self._current_room is None:
+            return {"ok": False}
+        data = payload or {}
+        max_players = int(data.get("maxPlayers", 4))
+        damage_level = int(data.get("damageLevel", DEFAULT_DAMAGE_LEVEL))
+        timer = int(data.get("timer", DEFAULT_TIMER))
+        self._last_damage_level = damage_level
+        self._last_timer = timer
+        self._sio.emit(
+            "update_room_settings",
+            {
+                "maxPlayers": max_players,
+                "damageLevel": damage_level,
+                "timer": timer,
+            },
+        )
+        return {"ok": True}
+
     def toggleReady(self):
         self._sio.emit("toggle_ready")
         return {"ok": True}
@@ -1322,7 +1341,7 @@ def main():
         url=ui_index,
         js_api=bridge,
         width=580,
-        height=690,
+        height=720,
         min_size=(420, 560),
         background_color="#12151c",
     )

@@ -236,7 +236,7 @@
     );
   }
 
-  function renderRooms() {
+  function renderRooms(checkLeftRoom) {
     el.roomsList.innerHTML = "";
 
     if (state.connectionState !== "connected") {
@@ -339,9 +339,9 @@
 
     if (activeRoom) {
       renderActiveRoom(activeRoom);
-    } else if (state.currentRoomId !== null) {
+    } else if (checkLeftRoom && state.currentRoomId !== null) {
       handleLeftRoom();
-    } else {
+    } else if (state.currentRoomId === null) {
       renderActiveRoom(null);
     }
   }
@@ -511,7 +511,7 @@
 
       case "rooms_update":
         state.rooms = Array.isArray(data.rooms) ? data.rooms : [];
-        renderRooms();
+        renderRooms(true);
         break;
 
       case "joined_room":
@@ -523,9 +523,10 @@
           state.p2pSelfSlot = data.selfSlot;
         }
         if (state.currentRoomId) {
+          el.leaveBtn.disabled = false;
           setStatus("Joined room: " + state.currentRoomId, "connected");
         }
-        renderRooms();
+        renderRooms(false);
         break;
 
       case "left_room":
@@ -575,6 +576,26 @@
 
   el.nameInput.addEventListener("change", savePrefs);
   el.ipInput.addEventListener("change", savePrefs);
+
+  function isSoloHost() {
+    if (state.connectionState !== "connected" || state.currentRoomId === null) return false;
+    if (el.roomInput.value.trim() !== state.currentRoomId) return false;
+    const active = state.rooms.find((r) => r.id === state.currentRoomId);
+    return Boolean(active && active.count === 1);
+  }
+
+  function handleRoomSettingChange() {
+    if (!isSoloHost()) return;
+    Host.call("updateRoomSettings", {
+      maxPlayers: parseInt(el.maxPlayersSelect.value, 10) || 4,
+      damageLevel: parseInt(el.damageSelect.value, 10) || state.defaultDamageLevel,
+      timer: parseInt(el.timerSelect.value, 10) || state.defaultTimer,
+    });
+  }
+
+  el.maxPlayersSelect.addEventListener("change", handleRoomSettingChange);
+  el.damageSelect.addEventListener("change", handleRoomSettingChange);
+  el.timerSelect.addEventListener("change", handleRoomSettingChange);
 
   el.joinBtn.addEventListener("click", () => {
     savePrefs();
