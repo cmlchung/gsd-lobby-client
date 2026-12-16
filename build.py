@@ -27,6 +27,7 @@ def main():
         "--name", "GSDLobby",
         "--add-data", f"{cfg_file};.",
         "--add-data", "backupram;backupram",
+        "--add-data", "ui;ui",
         *extra,
         "client.py",
     ]

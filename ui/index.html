@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>GSD Lobby</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <div class="main-scroll">
+      <!-- Player / Connection Card -->
+      <section class="card" id="player-card">
+        <div class="card-header">
+          <span class="card-title">Player</span>
+          <span class="badge badge-muted" id="play-version-badge">Play! —</span>
+        </div>
+
+        <div class="form-grid">
+          <label class="field-label" for="name-input">Name</label>
+          <input class="input" id="name-input" type="text" value="Player" placeholder="Player" autocomplete="off" />
+
+          <label class="field-label" for="ip-input">Your IP</label>
+          <div class="input-with-hint">
+            <input class="input" id="ip-input" type="text" value="" placeholder="blank = auto" autocomplete="off" />
+          </div>
+
+          <label class="field-label" for="game-select">Game</label>
+          <div class="game-row">
+            <select class="select" id="game-select">
+              <option value="gundzaft2">gundzaft2</option>
+              <option value="gundzaft2p">gundzaft2p</option>
+              <option value="gundzaft2pf">gundzaft2pf</option>
+            </select>
+            <span class="rom-hash" id="rom-hash-label"></span>
+            <button class="btn btn-ghost btn-sm hidden" id="pick-folder-btn" type="button" title="Select ROM folder">Add Folder</button>
+          </div>
+        </div>
+
+        <div class="banner banner-warn hidden" id="config-warning"></div>
+
+        <button class="btn btn-primary btn-full" id="connect-btn" type="button">Connect</button>
+      </section>
+
+      <!-- Lobby Rooms Card -->
+      <section class="card card-grow" id="rooms-card">
+        <div class="card-header">
+          <span class="card-title" id="rooms-title">Lobby Rooms</span>
+          <span class="badge badge-muted hidden" id="room-count-badge">0 rooms</span>
+        </div>
+
+        <div class="rooms-list" id="rooms-list" role="listbox" aria-label="Lobby Rooms">
+          <div class="rooms-empty" id="rooms-empty">Connect to view rooms.</div>
+        </div>
+
+        <!-- Room Controls -->
+        <div class="room-controls">
+          <div class="control-row">
+            <label class="inline-field flex-grow">
+              <span class="mini-label">Room</span>
+              <input class="input input-sm" id="room-input" type="text" value="Room 1" autocomplete="off" />
+            </label>
+            <label class="inline-field">
+              <span class="mini-label">Players</span>
+              <select class="select select-sm" id="max-players-select">
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4" selected>4</option>
+              </select>
+            </label>
+            <label class="inline-field">
+              <span class="mini-label">Dmg</span>
+              <select class="select select-sm" id="damage-select">
+                <option value="1">1</option>
+                <option value="2" selected>2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+              </select>
+            </label>
+            <label class="inline-field">
+              <span class="mini-label">Time</span>
+              <select class="select select-sm" id="timer-select">
+                <option value="120">120</option>
+                <option value="150">150</option>
+                <option value="180" selected>180</option>
+                <option value="210">210</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="action-row">
+            <label class="checkbox-label" id="relay-label">
+              <input type="checkbox" id="relay-checkbox" checked />
+              <span>Relay</span>
+            </label>
+            <div class="action-buttons">
+              <button class="btn btn-accent" id="join-btn" type="button" disabled>Join / Create</button>
+              <button class="btn btn-secondary" id="leave-btn" type="button" disabled>Leave</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Active Room Details -->
+        <div class="active-room" id="active-room-panel">
+          <div class="active-room-empty" id="active-room-empty">Not in a room.</div>
+          <div class="active-room-content hidden" id="active-room-content">
+            <div class="active-room-header" id="active-room-header"></div>
+            <div class="players-list" id="players-list"></div>
+          </div>
+        </div>
+
+        <button class="btn btn-ready btn-full" id="ready-btn" type="button" disabled>WAITING FOR PLAYERS...</button>
+      </section>
+    </div>
+
+    <!-- Bottom Status Bar -->
+    <footer class="status-bar">
+      <div class="status-left">
+        <span class="status-dot" id="status-dot"></span>
+        <span class="status-text" id="status-text">Disconnected</span>
+      </div>
+      <div class="status-right" id="online-text"></div>
+    </footer>
+  </div>
+
+  <!-- Modal Dialog -->
+  <div class="modal-backdrop hidden" id="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal">
+      <div class="modal-header">
+        <span class="modal-title" id="modal-title">Lobby</span>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" id="modal-ok-btn" type="button">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
