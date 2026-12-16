@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import urlparse
 import webbrowser
 import xml.etree.ElementTree as ET
 import zipfile
@@ -1319,9 +1320,13 @@ class LobbyBridge:
 
     def openUrl(self, payload):
         url = str((payload or {}).get("url") or "").strip()
-        if url.startswith("https://"):
+        if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
+            return {"ok": False}
+        parsed = urlparse(url)
+        if parsed.scheme == "https" and parsed.netloc:
             webbrowser.open(url)
-        return {"ok": True}
+            return {"ok": True}
+        return {"ok": False}
 
     def _on_close(self):
         self._closed = True

@@ -633,6 +633,8 @@
       closeModal();
     }
   });
+  window.addEventListener("dragover", (ev) => ev.preventDefault());
+  window.addEventListener("drop", (ev) => ev.preventDefault());
 
   async function init() {
     const initData = await Host.call("getInitialState");
