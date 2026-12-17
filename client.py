@@ -15,9 +15,11 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
+import urllib.request
 import webbrowser
 import xml.etree.ElementTree as ET
 import zipfile
@@ -25,7 +27,7 @@ import zipfile
 import socketio
 import webview
 
-APP_VERSION = "1.0.12-beta.2"
+APP_VERSION = "1.0.12-beta.3"
 
 
 def install_websocket_ssl_lock():
@@ -148,7 +150,7 @@ def load_build_config() -> tuple[str, str]:
     cfg_path = resource_path("build_config.json")
     data = {}
     if os.path.isfile(cfg_path):
-        with open(cfg_path, "r", encoding="utf-8") as f:
+        with open(cfg_path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
 
     server_url = data.get("SERVER_URL") or os.environ.get("SERVER_URL", "")
@@ -859,11 +861,12 @@ def launch_play(
 class PlayQueueController:
     """Manages a live Play.exe instance for Arcade Queue pre-boot standby & instant hotswap."""
 
-    def __init__(self, on_client_state, on_match_result, on_status, on_error):
+    def __init__(self, on_client_state, on_match_result, on_status, on_error, on_snap_ready=None):
         self._on_client_state = on_client_state
         self._on_match_result = on_match_result
         self._on_status = on_status
         self._on_error = on_error
+        self._on_snap_ready = on_snap_ready
         self._lock = threading.Lock()
         self._stop_evt = threading.Event()
         self._sock: socket.socket | None = None
@@ -875,6 +878,8 @@ class PlayQueueController:
         self._mode: str | None = None
         self._slot: int = 1
         self._sender_id: int = 0
+        self._snap_armed: bool = False
+        self._pending_spectate_cmd: str | None = None
         self._last_assign: dict | None = None
         self._rx_thread: threading.Thread | None = None
 
@@ -932,6 +937,7 @@ class PlayQueueController:
             self._mode = mode
             self._slot = assign["slot"]
             self._sender_id = 0
+            self._pending_spectate_cmd = None
             self._last_assign = dict(assign)
 
         self._on_client_state("booting", 0)
@@ -957,6 +963,18 @@ class PlayQueueController:
             self._on_client_state("closed", sid)
             self._on_status("Play! closed")
 
+    def set_snap_armed(self, armed: bool):
+        with self._lock:
+            self._snap_armed = bool(armed)
+        self._send_cmd(f"SNAP_ARM {1 if armed else 0}")
+
+    def send_spectate_load(self, shadow_slot: int, shadow_cab: int, snap_prod: int, snap_fed: list[int], snap_path: str):
+        f = [int(snap_fed[i]) if i < len(snap_fed) else 0 for i in range(4)]
+        cmd = f"SPECTATE_LOAD {int(shadow_slot)} {int(shadow_cab)} {int(snap_prod)} {f[0]} {f[1]} {f[2]} {f[3]} {snap_path}"
+        if not self._send_cmd(cmd):
+            with self._lock:
+                self._pending_spectate_cmd = cmd
+
     def apply_assign(self, assign: dict):
         with self._lock:
             alive = self._is_proc_alive()
@@ -966,7 +984,7 @@ class PlayQueueController:
             prev_slot = self._slot
             self._last_assign = dict(assign)
 
-        if alive and same_game and has_peer:
+        if alive and same_game and has_peer and not assign.get("relaunch"):
             if assign["mode"] == "active":
                 if prev_mode == "active" and prev_slot == assign["slot"]:
                     return  # Already active in the exact same cabinet seat!
@@ -1067,18 +1085,61 @@ class PlayQueueController:
 
         if kind == "HELLO":
             self._on_client_state("booting", sid)
+            with self._lock:
+                armed = self._snap_armed
+            if armed:
+                self._send_cmd("SNAP_ARM 1")
         elif kind == "ATTRACT_READY":
             is_sb = kv.get("standby") == "1"
             self._on_client_state("standby" if is_sb else "active", sid)
             if is_sb:
-                self._on_status("Standby Ready — waiting for your turn in queue")
+                self._on_status("Standby Ready — waiting to spectate or play")
+                with self._lock:
+                    pending = self._pending_spectate_cmd
+                    self._pending_spectate_cmd = None
+                if pending:
+                    self._send_cmd(pending)
+            else:
+                with self._lock:
+                    armed = self._snap_armed
+                if armed:
+                    self._send_cmd("SNAP_ARM 1")
         elif kind == "ACTIVE":
+            with self._lock:
+                self._pending_spectate_cmd = None
             slot = kv.get("slot", "?")
             self._on_client_state("active", sid)
             self._on_status(f"Active in Cab {slot} — press Start to challenge!")
+            with self._lock:
+                armed = self._snap_armed
+            if armed:
+                self._send_cmd("SNAP_ARM 1")
         elif kind == "STANDBY_READY":
             self._on_client_state("standby", sid)
-            self._on_status("Standby Ready — waiting for your turn in queue")
+            self._on_status("Standby Ready — waiting to spectate or play")
+            with self._lock:
+                pending = self._pending_spectate_cmd
+                self._pending_spectate_cmd = None
+            if pending:
+                self._send_cmd(pending)
+        elif kind == "SPECTATING":
+            cab = kv.get("cab", "1")
+            self._on_client_state("observing", sid)
+            self._on_status(f"Spectating live match (P{cab} view — Left/Right to switch)")
+        elif kind == "SPECTATE_POV":
+            slot = kv.get("slot", "1")
+            self._on_status(f"Spectating live match (P{slot} view — Left/Right to switch)")
+        elif kind == "SNAP_READY":
+            idx = ev.find(" path=")
+            snap_path = ev[idx + 6 :].strip() if idx != -1 else ""
+            if snap_path and self._on_snap_ready:
+                self._on_snap_ready({
+                    "slot": int(kv.get("slot", "0")),
+                    "cab": int(kv.get("cab", "1")),
+                    "prod": int(kv.get("prod", "0")),
+                    "fed": [int(kv.get(f"fed{i}", "0")) for i in range(4)],
+                    "path": snap_path,
+                })
         elif kind == "MATCH_END":
             res = kv.get("result")
             if res in ("WIN", "LOSS"):
@@ -1094,6 +1155,7 @@ class PlayQueueController:
             self._peer_addr = None
             was_standby = self._mode == "standby"
             self._mode = None
+            self._pending_spectate_cmd = None
             self._last_assign = None
             proc = self._proc
             if not (terminate_if_standby and was_standby):
@@ -1152,7 +1214,11 @@ class LobbyBridge:
             self._on_queue_match_result,
             lambda text: self._emit_ui("status", {"text": text}),
             lambda err: self._show_dialog("Queue Launch Failed", err, is_error=True),
+            on_snap_ready=self._on_queue_snap_ready,
         )
+        self._queue_snap_upload_path: str | None = None
+        self._queue_snap_socket_id: str | None = None
+        self._queue_dl_snap_file: str | None = None
         self._last_damage_level: int = DEFAULT_DAMAGE_LEVEL
         self._last_timer: int = DEFAULT_TIMER
 
@@ -1223,7 +1289,11 @@ class LobbyBridge:
                     self._connected_game = server_game
                 self._emit_ui(
                     "server_info",
-                    {"relayAvailable": relay_avail, "game": server_game},
+                    {
+                        "relayAvailable": relay_avail,
+                        "game": server_game,
+                        "selfMemberId": info.get("selfMemberId"),
+                    },
                 )
 
         @self._sio.on("rooms_update")
@@ -1257,7 +1327,12 @@ class LobbyBridge:
                 self._p2p_self_slot = self_slot
             self._emit_ui(
                 "joined_room",
-                {"roomId": room_id, "useRelay": use_relay, "selfSlot": self_slot},
+                {
+                    "roomId": room_id,
+                    "useRelay": use_relay,
+                    "selfSlot": self_slot,
+                    "selfMemberId": data.get("selfMemberId"),
+                },
             )
 
         @self._sio.on("p2p_peers")
@@ -1299,6 +1374,101 @@ class LobbyBridge:
         @self._sio.on("queue_assign")
         def on_queue_assign(data):
             self._handle_queue_assign(data)
+
+        @self._sio.on("queue_snap_arm")
+        def on_queue_snap_arm(data):
+            if isinstance(data, dict):
+                armed = bool(data.get("armed", False))
+                self._queue_snap_upload_path = str(data.get("snapPath") or "") or None
+                self._queue_snap_socket_id = str(data.get("socketId") or "") or self._sio.get_sid()
+                self._queue_ctrl.set_snap_armed(armed)
+
+        @self._sio.on("queue_spectate_snap")
+        def on_queue_spectate_snap(data):
+            if isinstance(data, dict):
+                threading.Thread(target=self._download_and_spectate, args=(data,), daemon=True).start()
+
+    def _on_queue_snap_ready(self, info: dict):
+        snap_rel = self._queue_snap_upload_path
+        sid = self._queue_snap_socket_id or self._sio.get_sid()
+        local_path = info.get("path") or ""
+        if not snap_rel or not sid or not SERVER_URL or not os.path.isfile(local_path):
+            return
+
+        def _upload():
+            try:
+                qs = urlencode({
+                    "slot": info["slot"],
+                    "cab": info["cab"],
+                    "prod": info["prod"],
+                    "fed0": info["fed"][0],
+                    "fed1": info["fed"][1],
+                    "fed2": info["fed"][2],
+                    "fed3": info["fed"][3],
+                })
+                url = f"{SERVER_URL.rstrip('/')}{snap_rel}?{qs}"
+                with open(local_path, "rb") as f:
+                    body = f.read()
+                req = urllib.request.Request(
+                    url,
+                    data=body,
+                    method="PUT",
+                    headers={
+                        "Content-Type": "application/octet-stream",
+                        "X-Lobby-Token": LOBBY_SECRET,
+                        "X-Socket-Id": sid,
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    resp.read()
+            except Exception:
+                pass
+            finally:
+                try:
+                    os.remove(local_path)
+                except OSError:
+                    pass
+
+        threading.Thread(target=_upload, daemon=True).start()
+
+    def _download_and_spectate(self, data: dict):
+        snap_rel = str(data.get("snapPath") or "")
+        sid = str(data.get("socketId") or "") or self._sio.get_sid()
+        if not snap_rel or not sid or not SERVER_URL:
+            return
+        try:
+            url = f"{SERVER_URL.rstrip('/')}{snap_rel}"
+            req = urllib.request.Request(
+                url,
+                method="GET",
+                headers={
+                    "X-Lobby-Token": LOBBY_SECRET,
+                    "X-Socket-Id": sid,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                blob = resp.read()
+            if not blob:
+                return
+            fd, tmp_path = tempfile.mkstemp(prefix="gsd_spec_", suffix=".st")
+            with os.fdopen(fd, "wb") as f:
+                f.write(blob)
+            old_tmp = self._queue_dl_snap_file
+            self._queue_dl_snap_file = tmp_path
+            if old_tmp and old_tmp != tmp_path:
+                try:
+                    os.remove(old_tmp)
+                except OSError:
+                    pass
+            self._queue_ctrl.send_spectate_load(
+                shadow_slot=int(data.get("shadowSlot", 0)),
+                shadow_cab=int(data.get("shadowCab", 0)),
+                snap_prod=int(data.get("snapProd", 0)),
+                snap_fed=list(data.get("snapFed") or [0, 0, 0, 0]),
+                snap_path=tmp_path,
+            )
+        except Exception:
+            pass
 
     def _on_queue_client_state(self, state: str, sender_id: int):
         if self._sio.connected and self._current_room is not None:
@@ -1368,8 +1538,10 @@ class LobbyBridge:
                 "lockstep_delay": lockstep_delay,
                 "rollback_frames": rollback_frames,
                 "delay_steps": delay_steps,
+                "relaunch": bool(data.get("relaunch", False)),
             })
         except Exception as e:
+            self._on_queue_client_state("closed", 0)
             self._show_dialog("Queue Launch Failed", str(e), is_error=True)
             self._emit_ui("status", {"text": "Queue launch failed"})
 
@@ -1595,12 +1767,14 @@ class LobbyBridge:
         existing = next((r for r in self._rooms_data if r.get("id") == room_id), None)
         if existing:
             room_play_ver = existing.get("playVersion")
+            base_room_ver = re.sub(r"-\d+-g[0-9a-f]+(?:-dirty)?$", "", str(room_play_ver or "").strip(), flags=re.I)
+            base_my_ver = re.sub(r"-\d+-g[0-9a-f]+(?:-dirty)?$", "", str(self._play_version or "").strip(), flags=re.I)
             if (
                 room_play_ver
                 and room_play_ver != "unknown"
                 and not room_play_ver.endswith("+")
                 and self._play_version
-                and room_play_ver != self._play_version
+                and base_room_ver != base_my_ver
             ):
                 self._show_dialog(
                     "Play! Version Mismatch",
@@ -1621,7 +1795,6 @@ class LobbyBridge:
             "roomType": "queue" if data.get("roomType") == "queue" else "standard",
             "activeSeats": int(data.get("activeSeats", 4)),
             "maxPlayers": int(data.get("maxPlayers", 4)),
-            "maxWinStreak": int(data.get("maxWinStreak", 0)),
             "playVersion": self._play_version,
             "useRelay": bool(data.get("useRelay", True)),
             "game": game_id,
@@ -1664,7 +1837,6 @@ class LobbyBridge:
             {
                 "activeSeats": int(data.get("activeSeats", 4)),
                 "maxPlayers": max_players,
-                "maxWinStreak": int(data.get("maxWinStreak", 0)),
                 "damageLevel": damage_level,
                 "timer": timer,
             },

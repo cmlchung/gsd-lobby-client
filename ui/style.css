@@ -74,8 +74,7 @@ html, body {
 }
 
 .card-grow {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 1 0 auto;
 }
 
 .card-header {
@@ -279,6 +278,7 @@ html, body {
 }
 
 .btn-ready {
+  flex: 0 0 auto;
   padding: 12px 14px;
   font-size: 14px;
   font-weight: 700;
@@ -304,6 +304,7 @@ html, body {
   border-radius: 6px;
   min-height: 112px;
   max-height: 180px;
+  flex: 0 0 auto;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -471,7 +472,7 @@ html, body {
   border-radius: 6px;
   padding: 9px 10px;
   min-height: 108px;
-  flex: 1 1 auto;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
