@@ -39,7 +39,11 @@
     roomCountBadge: document.getElementById("room-count-badge"),
     roomsList: document.getElementById("rooms-list"),
     roomInput: document.getElementById("room-input"),
+    roomModeSelect: document.getElementById("room-mode-select"),
+    maxPlayersField: document.getElementById("max-players-field"),
     maxPlayersSelect: document.getElementById("max-players-select"),
+    streakCapField: document.getElementById("streak-cap-field"),
+    streakCapSelect: document.getElementById("streak-cap-select"),
     damageSelect: document.getElementById("damage-select"),
     timerSelect: document.getElementById("timer-select"),
     relayLabel: document.getElementById("relay-label"),
@@ -226,6 +230,30 @@
     el.playVersionBadge.textContent = "Play! " + (state.playVersion || "unknown");
   }
 
+  function getSelectedRoomModeInfo() {
+    const val = el.roomModeSelect ? el.roomModeSelect.value : "standard";
+    if (val === "queue_4") return { roomType: "queue", activeSeats: 4 };
+    if (val === "queue_2") return { roomType: "queue", activeSeats: 2 };
+    return { roomType: "standard", activeSeats: parseInt(el.maxPlayersSelect.value, 10) || 4 };
+  }
+
+  function updateRoomModeUI() {
+    const modeInfo = getSelectedRoomModeInfo();
+    const isQueue = modeInfo.roomType === "queue";
+    if (el.maxPlayersField) el.maxPlayersField.classList.toggle("hidden", isQueue);
+    if (el.streakCapField) el.streakCapField.classList.toggle("hidden", !isQueue);
+    if (isQueue) {
+      if (state.relayAvailable) {
+        el.relayCheckbox.checked = true;
+      }
+      el.relayCheckbox.disabled = true;
+      el.relayLabel.classList.add("disabled");
+    } else {
+      el.relayCheckbox.disabled = !state.relayAvailable;
+      el.relayLabel.classList.toggle("disabled", !state.relayAvailable);
+    }
+  }
+
   function isVersionMismatch(roomPlayVer) {
     return Boolean(
       roomPlayVer &&
@@ -266,7 +294,10 @@
     filtered.forEach((r) => {
       if (r.id === state.currentRoomId) activeRoom = r;
 
+      const isQueue = r.roomType === "queue";
+      const activeSeats = r.activeSeats || (r.maxPlayers || 4);
       const maxP = r.maxPlayers || 4;
+      const maxStreak = r.maxWinStreak || 0;
       const playVer = r.playVersion || "unknown";
       const useRelay = Boolean(r.useRelay);
       const dmg = r.damageLevel != null ? r.damageLevel : state.defaultDamageLevel;
@@ -297,10 +328,29 @@
       const tags = document.createElement("div");
       tags.className = "room-tags";
 
-      const modeTag = document.createElement("span");
-      modeTag.className = "tag " + (useRelay ? "tag-mode-relay" : "tag-mode-p2p");
-      modeTag.textContent = useRelay ? "Relay" : "P2P";
-      tags.appendChild(modeTag);
+      if (isQueue) {
+        const qTag = document.createElement("span");
+        qTag.className = "tag tag-mode-queue";
+        qTag.textContent = activeSeats === 2 ? "Queue 1v1" : "Queue 2v2";
+        tags.appendChild(qTag);
+        if (r.sessionActive) {
+          const liveTag = document.createElement("span");
+          liveTag.className = "tag tag-live";
+          liveTag.textContent = "LIVE";
+          tags.appendChild(liveTag);
+        }
+        if (maxStreak > 0) {
+          const capTag = document.createElement("span");
+          capTag.className = "tag";
+          capTag.textContent = "Cap " + maxStreak + "W";
+          tags.appendChild(capTag);
+        }
+      } else {
+        const modeTag = document.createElement("span");
+        modeTag.className = "tag " + (useRelay ? "tag-mode-relay" : "tag-mode-p2p");
+        modeTag.textContent = useRelay ? "Relay" : "P2P";
+        tags.appendChild(modeTag);
+      }
 
       const rulesTag = document.createElement("span");
       rulesTag.className = "tag";
@@ -325,12 +375,21 @@
       item.addEventListener("click", () => {
         state.selectedRoomId = r.id;
         el.roomInput.value = r.id;
-        el.maxPlayersSelect.value = String(maxP);
+        if (el.roomModeSelect) {
+          el.roomModeSelect.value = isQueue ? (activeSeats === 2 ? "queue_2" : "queue_4") : "standard";
+        }
+        if (!isQueue) {
+          el.maxPlayersSelect.value = String(maxP);
+        }
+        if (el.streakCapSelect && isQueue) {
+          el.streakCapSelect.value = String(maxStreak);
+        }
         if (state.relayAvailable) {
-          el.relayCheckbox.checked = useRelay;
+          el.relayCheckbox.checked = isQueue ? true : useRelay;
         }
         if (state.damageLevels.includes(dmg)) el.damageSelect.value = String(dmg);
         if (state.timerOptions.includes(tmr)) el.timerSelect.value = String(tmr);
+        updateRoomModeUI();
         renderRooms();
       });
 
@@ -361,18 +420,156 @@
     el.activeRoomContent.classList.remove("hidden");
     el.leaveBtn.disabled = false;
 
+    const isQueue = room.roomType === "queue";
+    const activeSeats = room.activeSeats || (room.maxPlayers || 4);
     const maxP = room.maxPlayers || 4;
+    const maxStreak = room.maxWinStreak || 0;
     const playVer = room.playVersion || "unknown";
     const useRelay = Boolean(room.useRelay);
-    const mode = useRelay ? "Relay" : "P2P";
+    const mode = isQueue ? (activeSeats === 2 ? "Queue 1v1" : "Queue 2v2") : (useRelay ? "Relay" : "P2P");
     const dmg = room.damageLevel != null ? room.damageLevel : state.defaultDamageLevel;
     const tmr = room.timer != null ? room.timer : state.defaultTimer;
     const hashPart = room.romHash ? "  [" + room.romHash + "]" : "";
+    const capPart = isQueue && maxStreak > 0 ? "  [Cap " + maxStreak + "W]" : "";
+    const livePart = isQueue && room.sessionActive ? "  [LIVE]" : "";
 
     el.activeRoomHeader.textContent =
-      "Room: " + room.id + " (" + room.count + "/" + maxP + ")  [" + mode + "]  [Dmg " + dmg + " | " + tmr + "s]" + hashPart + "  [Play! " + playVer + "]";
+      "Room: " + room.id + " (" + room.count + "/" + maxP + ")  [" + mode + "]" + livePart + capPart + "  [Dmg " + dmg + " | " + tmr + "s]" + hashPart + "  [Play! " + playVer + "]";
 
     el.playersList.innerHTML = "";
+    if (isQueue) {
+      const seatsLabel = document.createElement("div");
+      seatsLabel.className = "queue-section-label";
+      seatsLabel.textContent = "Active Cabinets (" + activeSeats + " Seats)";
+      el.playersList.appendChild(seatsLabel);
+
+      (room.seats || []).forEach((s) => {
+        const row = document.createElement("div");
+        row.className = "player-row" + (s.occupied ? "" : " seat-open");
+
+        const info = document.createElement("div");
+        info.className = "player-info";
+
+        const slotSpan = document.createElement("span");
+        slotSpan.className = "player-slot";
+        slotSpan.textContent = "C" + s.slot;
+        info.appendChild(slotSpan);
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "player-name";
+        nameSpan.textContent = s.occupied ? s.name : "(Open Seat)";
+        info.appendChild(nameSpan);
+
+        if (s.occupied && typeof s.streak === "number" && s.streak > 0) {
+          const stBadge = document.createElement("span");
+          stBadge.className = "player-streak";
+          stBadge.textContent = s.streak + "W";
+          info.appendChild(stBadge);
+        }
+
+        if (s.occupied && typeof s.rttMs === "number" && !Number.isNaN(s.rttMs)) {
+          const netSpan = document.createElement("span");
+          netSpan.className = "player-net";
+          netSpan.textContent = "(" + Math.round(s.rttMs) + "ms)";
+          info.appendChild(netSpan);
+        }
+
+        const st = document.createElement("span");
+        if (!s.occupied) {
+          st.className = "player-state waiting";
+          st.textContent = "OPEN";
+        } else if (room.sessionActive) {
+          if (s.playState === "active") {
+            st.className = "player-state ready";
+            st.textContent = "PLAYING";
+          } else if (s.playState === "booting") {
+            st.className = "player-state standby";
+            st.textContent = "BOOTING";
+          } else {
+            st.className = "player-state ready";
+            st.textContent = "SEATED";
+          }
+        } else {
+          st.className = "player-state waiting";
+          st.textContent = "SEATED";
+        }
+
+        row.appendChild(info);
+        row.appendChild(st);
+        el.playersList.appendChild(row);
+      });
+
+      const queueEntries = room.queue || [];
+      if (queueEntries.length > 0) {
+        const qLabel = document.createElement("div");
+        qLabel.className = "queue-section-label";
+        qLabel.textContent = "Waiting Queue (" + queueEntries.length + ")";
+        el.playersList.appendChild(qLabel);
+
+        queueEntries.forEach((q) => {
+          const row = document.createElement("div");
+          row.className = "player-row";
+
+          const info = document.createElement("div");
+          info.className = "player-info";
+
+          const posSpan = document.createElement("span");
+          posSpan.className = "player-slot";
+          posSpan.textContent = "#" + q.pos;
+          info.appendChild(posSpan);
+
+          const nameSpan = document.createElement("span");
+          nameSpan.className = "player-name";
+          nameSpan.textContent = q.name;
+          info.appendChild(nameSpan);
+
+          if (typeof q.rttMs === "number" && !Number.isNaN(q.rttMs)) {
+            const netSpan = document.createElement("span");
+            netSpan.className = "player-net";
+            netSpan.textContent = "(" + Math.round(q.rttMs) + "ms)";
+            info.appendChild(netSpan);
+          }
+
+          const st = document.createElement("span");
+          if (q.pos === 1 && room.sessionActive) {
+            st.className = "player-state next-up";
+            st.textContent = q.playState === "standby" ? "NEXT · STANDBY" : q.playState === "booting" ? "NEXT · BOOTING" : "NEXT UP";
+          } else if (room.sessionActive && q.playState === "standby") {
+            st.className = "player-state standby";
+            st.textContent = "STANDBY";
+          } else if (room.sessionActive && q.playState === "booting") {
+            st.className = "player-state standby";
+            st.textContent = "BOOTING";
+          } else {
+            st.className = "player-state waiting";
+            st.textContent = q.pos === 1 ? "NEXT UP" : "QUEUED";
+          }
+
+          row.appendChild(info);
+          row.appendChild(st);
+          el.playersList.appendChild(row);
+        });
+      }
+
+      if (room.sessionActive) {
+        el.readyBtn.disabled = false;
+        el.readyBtn.classList.add("ready-enabled");
+        el.readyBtn.textContent = "SESSION LIVE — RELAUNCH / SYNC PLAY!";
+      } else if (room.count >= 2) {
+        const myName = el.nameInput.value.trim() || "Player";
+        const hostName = room.players && room.players[0] ? room.players[0].name : "";
+        const isLikelyHost = state.p2pSelfSlot === 1 || (hostName && hostName === myName && room.players[0].slot === 1);
+        el.readyBtn.disabled = false;
+        el.readyBtn.classList.add("ready-enabled");
+        el.readyBtn.textContent = isLikelyHost ? "START QUEUE SESSION" : "START QUEUE SESSION (HOST)";
+      } else {
+        el.readyBtn.disabled = true;
+        el.readyBtn.classList.remove("ready-enabled");
+        el.readyBtn.textContent = "WAITING FOR PLAYERS (" + room.count + "/2+)...";
+      }
+      return;
+    }
+
     (room.players || []).forEach((p) => {
       const row = document.createElement("div");
       row.className = "player-row";
@@ -494,11 +691,10 @@
 
       case "server_info":
         state.relayAvailable = Boolean(data.relayAvailable);
-        el.relayCheckbox.disabled = !state.relayAvailable;
-        el.relayLabel.classList.toggle("disabled", !state.relayAvailable);
         if (!state.relayAvailable) {
           el.relayCheckbox.checked = false;
         }
+        updateRoomModeUI();
         if (data.game && state.supportedGames.includes(data.game)) {
           state.connectedGame = data.game;
           el.gameSelect.value = data.game;
@@ -585,26 +781,37 @@
   }
 
   function handleRoomSettingChange() {
+    updateRoomModeUI();
     if (!isSoloHost()) return;
+    const modeInfo = getSelectedRoomModeInfo();
     Host.call("updateRoomSettings", {
+      roomType: modeInfo.roomType,
+      activeSeats: modeInfo.activeSeats,
       maxPlayers: parseInt(el.maxPlayersSelect.value, 10) || 4,
+      maxWinStreak: el.streakCapSelect ? parseInt(el.streakCapSelect.value, 10) || 0 : 0,
       damageLevel: parseInt(el.damageSelect.value, 10) || state.defaultDamageLevel,
       timer: parseInt(el.timerSelect.value, 10) || state.defaultTimer,
     });
   }
 
+  if (el.roomModeSelect) el.roomModeSelect.addEventListener("change", handleRoomSettingChange);
+  if (el.streakCapSelect) el.streakCapSelect.addEventListener("change", handleRoomSettingChange);
   el.maxPlayersSelect.addEventListener("change", handleRoomSettingChange);
   el.damageSelect.addEventListener("change", handleRoomSettingChange);
   el.timerSelect.addEventListener("change", handleRoomSettingChange);
 
   el.joinBtn.addEventListener("click", () => {
     savePrefs();
+    const modeInfo = getSelectedRoomModeInfo();
     Host.call("joinRoom", {
       roomId: el.roomInput.value.trim(),
       name: el.nameInput.value.trim() || "Player",
       ip: el.ipInput.value.trim(),
+      roomType: modeInfo.roomType,
+      activeSeats: modeInfo.activeSeats,
       maxPlayers: parseInt(el.maxPlayersSelect.value, 10) || 4,
-      useRelay: Boolean(el.relayCheckbox.checked),
+      maxWinStreak: el.streakCapSelect ? parseInt(el.streakCapSelect.value, 10) || 0 : 0,
+      useRelay: modeInfo.roomType === "queue" ? true : Boolean(el.relayCheckbox.checked),
       game: state.connectedGame || el.gameSelect.value || state.defaultGame,
       damageLevel: parseInt(el.damageSelect.value, 10) || state.defaultDamageLevel,
       timer: parseInt(el.timerSelect.value, 10) || state.defaultTimer,
@@ -680,6 +887,7 @@
     }
 
     updateConnectionUI();
+    updateRoomModeUI();
     await refreshRomPreview();
     renderRooms();
   }

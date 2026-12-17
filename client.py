@@ -8,6 +8,7 @@ import json
 import os
 import random
 import re
+import secrets
 import select
 import socket
 import ssl
@@ -783,6 +784,9 @@ def update_config_xml(
     lockstep_delay: int = 0,
     rollback_frames: int | None = None,
     delay_steps: str | None = None,
+    standby: bool = False,
+    ctrl_port: int = 0,
+    ctrl_token: str = "",
 ):
     if os.path.exists(CONFIG_XML):
         tree = ET.parse(CONFIG_XML)
@@ -794,6 +798,9 @@ def update_config_xml(
 
     safe_delay = max(0, min(24, int(lockstep_delay))) if isinstance(lockstep_delay, int) and not isinstance(lockstep_delay, bool) else 0
     set_preference(root, "ps2.arcade.ethernet.target", "string", targets)
+    set_preference(root, "ps2.arcade.ethernet.standby", "boolean", "true" if standby else "false")
+    set_preference(root, "ps2.arcade.lobby.ctrlport", "integer", str(max(0, min(65535, int(ctrl_port or 0)))))
+    set_preference(root, "ps2.arcade.lobby.ctrltoken", "string", str(ctrl_token or ""))
     set_preference(root, "ps2.arcade.lockstep.delay", "integer", str(safe_delay))
     if isinstance(rollback_frames, int) and not isinstance(rollback_frames, bool):
         safe_rb = max(0, min(8, int(rollback_frames)))
@@ -816,9 +823,15 @@ def launch_play(
     lockstep_delay: int = 0,
     rollback_frames: int | None = None,
     delay_steps: str | None = None,
+    standby: bool = False,
+    ctrl_port: int = 0,
+    ctrl_token: str = "",
 ):
     validate_game_id(game_id)
-    validate_targets(targets)
+    if targets:
+        validate_targets(targets)
+    elif not standby:
+        raise ValueError("Invalid targets: empty")
     missing_roms = get_missing_rom_files(game_id)
     if missing_roms:
         missing_list = "\n".join(f"- {f}" for f in missing_roms)
@@ -826,18 +839,272 @@ def launch_play(
             f"Missing required files for {game_id} in:\n{ARCADE_ROMS_DIR}\n\n{missing_list}"
         )
     if room_size is None:
-        room_size = len(targets.split(",")) + 1
+        room_size = len(targets.split(",")) + 1 if targets else 4
     copy_backupram(slot, room_size, game_id, damage_level=damage_level, timer=timer)
     update_config_xml(
         targets,
         lockstep_delay=lockstep_delay,
         rollback_frames=rollback_frames,
         delay_steps=delay_steps,
+        standby=standby,
+        ctrl_port=ctrl_port,
+        ctrl_token=ctrl_token,
     )
-    subprocess.Popen(
+    return subprocess.Popen(
         [PLAY_EXE, "--arcade", game_id],
         cwd=APP_DIR,
     )
+
+
+class PlayQueueController:
+    """Manages a live Play.exe instance for Arcade Queue pre-boot standby & instant hotswap."""
+
+    def __init__(self, on_client_state, on_match_result, on_status, on_error):
+        self._on_client_state = on_client_state
+        self._on_match_result = on_match_result
+        self._on_status = on_status
+        self._on_error = on_error
+        self._lock = threading.Lock()
+        self._stop_evt = threading.Event()
+        self._sock: socket.socket | None = None
+        self._port: int = 0
+        self._token: str = ""
+        self._peer_addr = None
+        self._proc: subprocess.Popen | None = None
+        self._game_id: str | None = None
+        self._mode: str | None = None
+        self._slot: int = 1
+        self._sender_id: int = 0
+        self._last_assign: dict | None = None
+        self._rx_thread: threading.Thread | None = None
+
+    def _ensure_socket(self):
+        if self._sock is not None:
+            return
+        self._stop_evt.clear()
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.1", 0))
+        s.settimeout(0.2)
+        self._sock = s
+        self._port = s.getsockname()[1]
+        self._token = secrets.token_hex(8)
+        self._rx_thread = threading.Thread(target=self._rx_loop, daemon=True)
+        self._rx_thread.start()
+
+    def _is_proc_alive(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def _send_cmd(self, cmd: str) -> bool:
+        with self._lock:
+            sock = self._sock
+            addr = self._peer_addr
+            tok = self._token
+        if sock is None or addr is None or not tok:
+            return False
+        try:
+            sock.sendto(f"{tok} {cmd}".encode("utf-8"), addr)
+            return True
+        except OSError:
+            return False
+
+    def _spawn_for_assign(self, assign: dict):
+        self._ensure_socket()
+        mode = assign["mode"]
+        standby = mode == "standby"
+        proc = launch_play(
+            slot=assign["slot"],
+            targets=assign["targets"],
+            room_size=assign["room_size"],
+            game_id=assign["game_id"],
+            damage_level=assign["damage_level"],
+            timer=assign["timer"],
+            lockstep_delay=assign["lockstep_delay"],
+            rollback_frames=assign["rollback_frames"],
+            delay_steps=assign["delay_steps"],
+            standby=standby,
+            ctrl_port=self._port,
+            ctrl_token=self._token,
+        )
+        with self._lock:
+            self._proc = proc
+            self._peer_addr = None
+            self._game_id = assign["game_id"]
+            self._mode = mode
+            self._slot = assign["slot"]
+            self._sender_id = 0
+            self._last_assign = dict(assign)
+
+        self._on_client_state("booting", 0)
+        if standby:
+            self._on_status(f"Pre-booting {assign['game_id']} in Standby (Queue)...")
+        else:
+            self._on_status(f"Launching {assign['game_id']} as Cab {assign['slot']} -> {assign['targets']}")
+
+        threading.Thread(target=self._watch_proc, args=(proc,), daemon=True).start()
+
+    def _watch_proc(self, proc: subprocess.Popen):
+        proc.wait()
+        notify = False
+        sid = 0
+        with self._lock:
+            if self._proc is proc:
+                self._proc = None
+                self._peer_addr = None
+                sid = self._sender_id
+                self._sender_id = 0
+                notify = not self._stop_evt.is_set()
+        if notify:
+            self._on_client_state("closed", sid)
+            self._on_status("Play! closed")
+
+    def apply_assign(self, assign: dict):
+        with self._lock:
+            alive = self._is_proc_alive()
+            same_game = self._game_id == assign["game_id"]
+            has_peer = self._peer_addr is not None
+            prev_mode = self._mode
+            prev_slot = self._slot
+            self._last_assign = dict(assign)
+
+        if alive and same_game and has_peer:
+            if assign["mode"] == "active":
+                if prev_mode == "active" and prev_slot == assign["slot"]:
+                    return  # Already active in the exact same cabinet seat!
+                rb = assign["rollback_frames"] if assign["rollback_frames"] is not None else -1
+                steps = assign["delay_steps"] or "-"
+                targets = assign["targets"] or "-"
+                cmd = f"ACTIVATE {assign['slot']} {assign['room_size']} {assign['lockstep_delay']} {rb} {targets} {steps}"
+                if self._send_cmd(cmd):
+                    with self._lock:
+                        self._mode = "active"
+                        self._slot = assign["slot"]
+                    self._on_status(f"Your turn! Activating Cab {assign['slot']}...")
+                    return
+            elif assign["mode"] == "standby":
+                if prev_mode == "standby":
+                    return
+                if self._send_cmd("STANDBY"):
+                    with self._lock:
+                        self._mode = "standby"
+                    self._on_status("Rotating to Standby Queue...")
+                    return
+
+        # Not running yet (or different game / no control channel yet): kill stale standby if any and spawn fresh
+        self._terminate_proc()
+        self._spawn_for_assign(assign)
+
+    def _terminate_proc(self):
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+            self._peer_addr = None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def _relaunch_current(self):
+        with self._lock:
+            assign = dict(self._last_assign) if self._last_assign else None
+        if not assign:
+            return
+        self._terminate_proc()
+        try:
+            self._spawn_for_assign(assign)
+        except Exception as e:
+            self._on_error(str(e))
+
+    def _rx_loop(self):
+        while not self._stop_evt.is_set():
+            with self._lock:
+                sock = self._sock
+                tok = self._token
+            if sock is None:
+                return
+            try:
+                data, addr = sock.recvfrom(1024)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+
+            if addr[0] != "127.0.0.1":
+                continue
+            text = data.decode("utf-8", errors="ignore").strip()
+            parts = text.split(" ", 1)
+            if len(parts) != 2 or parts[0] != tok:
+                continue
+
+            with self._lock:
+                self._peer_addr = addr
+            self._handle_event(parts[1])
+
+    def _handle_event(self, ev: str):
+        tokens = ev.split()
+        if not tokens:
+            return
+        kind = tokens[0]
+        kv = {}
+        for tok in tokens[1:]:
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                kv[k] = v
+
+        sid = 0
+        if "senderId" in kv:
+            try:
+                sid = int(kv["senderId"], 16)
+            except ValueError:
+                sid = 0
+        if sid:
+            with self._lock:
+                self._sender_id = sid
+
+        if kind == "HELLO":
+            self._on_client_state("booting", sid)
+        elif kind == "ATTRACT_READY":
+            is_sb = kv.get("standby") == "1"
+            self._on_client_state("standby" if is_sb else "active", sid)
+            if is_sb:
+                self._on_status("Standby Ready — waiting for your turn in queue")
+        elif kind == "ACTIVE":
+            slot = kv.get("slot", "?")
+            self._on_client_state("active", sid)
+            self._on_status(f"Active in Cab {slot} — press Start to challenge!")
+        elif kind == "STANDBY_READY":
+            self._on_client_state("standby", sid)
+            self._on_status("Standby Ready — waiting for your turn in queue")
+        elif kind == "MATCH_END":
+            res = kv.get("result")
+            if res in ("WIN", "LOSS"):
+                self._on_match_result(res, sid)
+        elif kind in ("STANDBY_RELOAD_NEEDED", "ACTIVATE_RELOAD_NEEDED"):
+            threading.Thread(target=self._relaunch_current, daemon=True).start()
+
+    def stop(self, terminate_if_standby: bool = True):
+        self._stop_evt.set()
+        with self._lock:
+            sock = self._sock
+            self._sock = None
+            self._peer_addr = None
+            was_standby = self._mode == "standby"
+            self._mode = None
+            self._last_assign = None
+            proc = self._proc
+            if not (terminate_if_standby and was_standby):
+                self._proc = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if terminate_if_standby and was_standby and proc is not None and proc.poll() is None:
+            self._terminate_proc()
 
 
 def load_saved_prefs() -> dict:
@@ -880,6 +1147,12 @@ class LobbyBridge:
         self._last_connect_error: str | None = None
         self._p2p_self_slot: int | None = None
         self._p2p_prober = P2PProber(self._on_p2p_probe_update)
+        self._queue_ctrl = PlayQueueController(
+            self._on_queue_client_state,
+            self._on_queue_match_result,
+            lambda text: self._emit_ui("status", {"text": text}),
+            lambda err: self._show_dialog("Queue Launch Failed", err, is_error=True),
+        )
         self._last_damage_level: int = DEFAULT_DAMAGE_LEVEL
         self._last_timer: int = DEFAULT_TIMER
 
@@ -926,6 +1199,7 @@ class LobbyBridge:
         @self._sio.event
         def disconnect():
             self._p2p_prober.stop()
+            self._queue_ctrl.stop(terminate_if_standby=True)
             self._p2p_self_slot = None
             self._current_room = None
             self._connected_game = None
@@ -1005,6 +1279,7 @@ class LobbyBridge:
         @self._sio.on("left_room")
         def on_left():
             self._p2p_prober.stop()
+            self._queue_ctrl.stop(terminate_if_standby=True)
             self._p2p_self_slot = None
             self._current_room = None
             self._emit_ui("left_room", {})
@@ -1020,6 +1295,83 @@ class LobbyBridge:
         @self._sio.on("launch_game")
         def on_launch(data):
             self._handle_launch(data)
+
+        @self._sio.on("queue_assign")
+        def on_queue_assign(data):
+            self._handle_queue_assign(data)
+
+    def _on_queue_client_state(self, state: str, sender_id: int):
+        if self._sio.connected and self._current_room is not None:
+            try:
+                self._sio.emit("queue_client_state", {"state": state, "senderId": sender_id})
+            except Exception:
+                pass
+
+    def _on_queue_match_result(self, result: str, sender_id: int):
+        if self._sio.connected and self._current_room is not None:
+            try:
+                self._sio.emit("match_result", {"result": result, "senderId": sender_id})
+            except Exception:
+                pass
+
+    def _handle_queue_assign(self, data):
+        try:
+            self._p2p_prober.stop()
+            if not isinstance(data, dict):
+                raise ValueError("Malformed queue_assign payload")
+            mode = "standby" if data.get("mode") == "standby" else "active"
+            slot = int(data.get("slot", 1))
+            targets = str(data.get("targets") or "")
+            room_size = int(data.get("maxPlayers") or 4)
+            active_room = next((r for r in self._rooms_data if r.get("id") == self._current_room), None)
+            game_id = data.get("game") or self._connected_game or self._selected_game or DEFAULT_GAME
+            damage_level = data.get("damageLevel")
+            if damage_level is None and active_room is not None:
+                damage_level = active_room.get("damageLevel")
+            if damage_level is None:
+                damage_level = self._last_damage_level
+            timer = data.get("timer")
+            if timer is None and active_room is not None:
+                timer = active_room.get("timer")
+            if timer is None:
+                timer = self._last_timer
+            expected_rom_hash = data.get("romHash")
+            if expected_rom_hash is None and active_room is not None:
+                expected_rom_hash = active_room.get("romHash")
+            if uses_rom_hash(game_id) and expected_rom_hash:
+                actual_rom_hash = compute_rom_hash(game_id)
+                if actual_rom_hash != expected_rom_hash:
+                    raise ValueError(
+                        f"ROM mismatch before launch (room uses {expected_rom_hash}, yours is {actual_rom_hash})."
+                    )
+            raw_delay = data.get("lockstepDelay", 0)
+            lockstep_delay = (
+                max(0, min(24, raw_delay))
+                if isinstance(raw_delay, int) and not isinstance(raw_delay, bool)
+                else 0
+            )
+            raw_rb = data.get("rollbackFrames")
+            rollback_frames = (
+                max(0, min(8, raw_rb))
+                if isinstance(raw_rb, int) and not isinstance(raw_rb, bool)
+                else None
+            )
+            delay_steps = sanitize_delay_steps(data.get("delaySteps"))
+            self._queue_ctrl.apply_assign({
+                "mode": mode,
+                "slot": slot,
+                "targets": targets,
+                "room_size": room_size,
+                "game_id": game_id,
+                "damage_level": damage_level,
+                "timer": timer,
+                "lockstep_delay": lockstep_delay,
+                "rollback_frames": rollback_frames,
+                "delay_steps": delay_steps,
+            })
+        except Exception as e:
+            self._show_dialog("Queue Launch Failed", str(e), is_error=True)
+            self._emit_ui("status", {"text": "Queue launch failed"})
 
     def _on_p2p_probe_update(self, room_id: str, by_slot: dict[int, dict], report_by_id: dict[str, dict | None]):
         if self._sio.connected:
@@ -1266,7 +1618,10 @@ class LobbyBridge:
             "roomId": room_id,
             "name": str(data.get("name") or "Player").strip() or "Player",
             "ip": str(data.get("ip") or "").strip(),
+            "roomType": "queue" if data.get("roomType") == "queue" else "standard",
+            "activeSeats": int(data.get("activeSeats", 4)),
             "maxPlayers": int(data.get("maxPlayers", 4)),
+            "maxWinStreak": int(data.get("maxWinStreak", 0)),
             "playVersion": self._play_version,
             "useRelay": bool(data.get("useRelay", True)),
             "game": game_id,
@@ -1307,7 +1662,9 @@ class LobbyBridge:
         self._sio.emit(
             "update_room_settings",
             {
+                "activeSeats": int(data.get("activeSeats", 4)),
                 "maxPlayers": max_players,
+                "maxWinStreak": int(data.get("maxWinStreak", 0)),
                 "damageLevel": damage_level,
                 "timer": timer,
             },
@@ -1331,6 +1688,7 @@ class LobbyBridge:
     def _on_close(self):
         self._closed = True
         self._p2p_prober.stop()
+        self._queue_ctrl.stop(terminate_if_standby=True)
         if self._sio.connected:
             try:
                 self._sio.disconnect()
