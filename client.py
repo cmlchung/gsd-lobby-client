@@ -27,7 +27,7 @@ import zipfile
 import socketio
 import webview
 
-APP_VERSION = "1.1.0-beta.5"
+APP_VERSION = "1.1.0-beta.6"
 
 
 def install_websocket_ssl_lock():
@@ -946,7 +946,7 @@ class PlayQueueController:
         if standby:
             self._on_status(f"Pre-booting {assign['game_id']} in Standby (Queue)...")
         else:
-            self._on_status(f"Launching {assign['game_id']} as Cab {assign['slot']} -> {assign['targets']}")
+            self._on_status(f"Launching {assign['game_id']} as Cab {assign['slot']}...")
 
         threading.Thread(target=self._watch_proc, args=(proc,), daemon=True).start()
 
@@ -1687,7 +1687,7 @@ class LobbyBridge:
             delay_steps = sanitize_delay_steps(data.get("delaySteps"))
             self._emit_ui(
                 "status",
-                {"text": f"Launching {game_id} (D{damage_level}/{timer}s) as P{slot} -> {targets}"},
+                {"text": f"Launching {game_id} (D{damage_level}/{timer}s) as P{slot}..."},
             )
             launch_play(
                 slot,
