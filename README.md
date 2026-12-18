@@ -1,8 +1,8 @@
 # GSD Lobby
 
-Matchmaking lobby client for **Mobile Suit Gundam SEED Destiny: Rengou vs. Z.A.F.T. II** (`gundzaft2`) on the **Play!** emulator, available for **Windows** and **Android** (with cross-play between both platforms).
+Matchmaking lobby client for **Mobile Suit Gundam SEED Destiny: Rengou vs. Z.A.F.T. II** (`gundzaft2`) on the **Play!** emulator, available for **Windows** and **Android** with **cross-play**, **Arcade Queue rooms (up to 8 players)**, and **live Shadow Spectating**.
 
-When a room is full and all players ready up, GSD Lobby automatically configures each player's cabinet slot (`backupram`), applies network settings, and launches the game.
+GSD Lobby automatically configures each player's cabinet slot (`backupram`), applies network settings, and launches the game—plus **Play! GSD** includes native 16:9 widescreen support and an in-battle bottom-left **Teammate HUD** (HP, name, Awakening, and Boost gauges).
 
 ---
 
@@ -10,8 +10,8 @@ When a room is full and all players ready up, GSD Lobby automatically configures
 
 ### Windows
 
-1. Download and extract the latest `*-windows-x64.zip` from the [Releases](../../releases) page. It bundles both `GSDLobby.exe` and the compatible **Play!** emulator (`Play.exe`).
-2. Launch `Play.exe` once to create the `Play Data Files` folder under your `Documents` directory, then close it. *(Keyboard and standard gamepads are auto-configured out of the box; customize bindings anytime under **Options → Controller Manager...**.)*
+1. Download and extract the latest `*-windows-x64.zip` from the [Releases](../../releases) page. It bundles both `GSDLobby.exe` and the matching **Play!** emulator (`Play.exe`).
+2. Launch `Play.exe` once to create the `Play Data Files` folder under your `Documents` directory, then close it. *(Keyboard and standard gamepads are auto-configured out of the box using your controller's name; customize bindings anytime under **Options → Controller Manager...**.)*
 3. Press `Win + R`, paste `shell:personal\Play Data Files\arcaderoms`, and press **Enter** to open the folder. Place the game files inside:
    - `gundzaft2.zip`
    - `gundzaft2\gsd1dvd0.chd`
@@ -24,7 +24,7 @@ When a room is full and all players ready up, GSD Lobby automatically configures
 2. Place the game files in a folder on your device (for example, `Roms/arcaderoms/`):
    - `gundzaft2.zip`
    - `gundzaft2/gsd1dvd0.chd` *(or `gsd1dvd0.chd` directly in the same folder)*
-3. Open **Play! GSD**, open the side menu (**☰**), tap **Add Folder**, and grant access to the folder containing your game files. *(You can also tap **Add Folder** directly inside the **Lobby** screen.)*
+3. Open **Play! GSD**—it opens directly to the **Lobby** screen. Tap **Add Folder** and grant access to the folder containing your game files.
 4. *(Android 13+)* Allow **Notifications** when prompted in the Lobby. **Play! GSD** shows an ongoing notification with your current room status so Android keeps your lobby connection alive while switching apps.
 5. **Controls (Virtual Pad & Bluetooth/USB Controllers):**
    Both the on-screen virtual pad (8-way D-pad + left stick) and Bluetooth/USB gamepads & arcade sticks (D-pad / HAT and left-stick modes) are supported out of the box. You can toggle the on-screen overlay under **☰ → Settings → Show Virtual Pad**.
@@ -41,11 +41,42 @@ When a room is full and all players ready up, GSD Lobby automatically configures
 
 ---
 
+## How to Play
+
+1. Launch **GSDLobby.exe** *(Windows)* or open **Play! GSD** *(Android)*. Your detected **Play!** version is shown under **Player**.
+2. Enter your **Name**.
+3. Leave **Your IP** blank (recommended for Relay mode and auto-detected public IP), or enter a custom `IP` / `IP:Port` for LAN or custom P2P ports.
+4. Select your **Game** (`gundzaft2`, `gundzaft2p`, or `gundzaft2pf`). Rooms are separate per game—you will only see rooms for the game you connect with.
+5. Click **Connect**.
+6. **Create or join a room:**
+   - **Create:** Enter a room name, choose a **Mode**, set **Players**, **Dmg** (damage level **1**–**4**, default **2**), and **Time** (**120**, **150**, **180** default, or **210** seconds), and click **Join / Create**. *(While you are alone in your room before a session starts, you can change **Mode**, **Players**, **Dmg**, or **Time** live without recreating it.)*
+   - **Join:** Click an existing room from the list and click **Join / Create**.
+
+### Room Modes
+
+| Mode | Active Seats | Max Room Size | Networking | How It Works |
+| :--- | :---: | :---: | :--- | :--- |
+| **Queue 2v2** *(Default)* | 4 | 2–8 | Relay | Arcade-style cabinet queue. Up to 4 players play live while extra players wait in line and **Shadow Spectate**. Winners stay on; losing team rotates to the back of the queue automatically. |
+| **Queue 1v1** | 2 | 2–8 | Relay | Same arcade queue & live Shadow Spectator rotation, with 2 active seats (1v1 + CPU partners). |
+| **Standard** | 2–4 | 2–4 | Direct P2P or Relay | Fixed-slot room. Once full, everyone clicks **READY** and the game launches together. Best choice for **Direct P2P** / LAN play. |
+
+### Starting, Joining, and Spectating
+
+- **Queue rooms (`Queue 2v2` / `Queue 1v1`):**
+  - **Start Game:** Launch the session immediately—you can even start **solo** to play single-player Arcade while waiting for others to join (just like sitting at an arcade cabinet).
+  - **Join Game:** Shown when a live session has an open cabinet seat. Clicking it syncs you straight into the active cabinet.
+  - **Queue & Spectate:** Shown when all active seats are occupied. Clicking it puts you in the next-up queue and launches **Shadow Spectator** mode so you can watch the ongoing match live until it's your turn.
+  - **Spectator Camera Controls:** While spectating, press **Left** or **Right** (D-pad / Arrow keys / Stick) to cycle between active players' cameras.
+- **Standard rooms:**
+  - Wait for the room to fill, then click **READY**. When all players are ready, the game launches automatically.
+
+---
+
 ## Networking
 
-GSD Lobby supports two connection modes per room—**Direct P2P** (**recommended** for lowest latency and best stability) and **Relay** (checked by default for zero-config play)—and supports **Windows ↔ Android cross-play** in both modes.
+GSD Lobby supports two connection modes—**Relay** (used by all **Queue** rooms and checked by default for zero-config play) and **Direct P2P** (available in **Standard** rooms, **recommended** for lowest latency and LAN play)—with **Windows ↔ Android cross-play** in both modes.
 
-### Option 1: Direct P2P Mode (Recommended — Uncheck `Relay`)
+### Option 1: Direct P2P Mode (`Standard` Rooms — Uncheck `Relay`)
 Direct P2P connects players straight to each other without a relay hop, giving the **lowest latency**, avoiding shared relay capacity limits, and working great for both internet and LAN play.
 
 To play Direct P2P over the internet, each player must forward **UDP port `12460`** (the default port) to their PC or Android device (on Wi-Fi). *(For mobile cellular data, use **Relay** mode instead since carriers typically use CGNAT.)*
@@ -73,7 +104,7 @@ If prompted by Windows Defender Firewall when `Play.exe` launches, allow access 
 #### Multiple Players on the Same Network (Direct P2P)
 
 ##### Case A: All players are on the same local network (LAN / Wi-Fi)
-No port forwarding is required. Uncheck **Relay** when creating the room:
+No port forwarding is required. Create a **Standard** room and uncheck **Relay**:
 * Each player enters their own device's **local IP** (e.g., `192.168.1.50`) in the **Your IP** field.
 
 ##### Case B: Multiple local players playing with remote players (Direct P2P)
@@ -94,37 +125,47 @@ If 2–3 players are on the **same home network** and playing Direct P2P with re
 
 ---
 
-### Option 2: Relay Mode (Checked by Default — No Setup Required)
-**No port forwarding or VPN is required.** Use Relay mode on mobile data, behind **CGNAT** or a strict firewall, or whenever you cannot configure port forwarding.
+### Option 2: Relay Mode (Default — No Setup Required)
+**No port forwarding or VPN is required.** Relay is automatically enabled for **Queue** rooms and checked by default for **Standard** rooms. Use it on mobile data, behind **CGNAT** or a strict firewall, or whenever you cannot configure port forwarding.
 
-- Leave the **Relay** checkbox checked when creating a room and leave **Your IP** blank.
+- Leave **Your IP** blank.
 - Works behind home routers, mobile networks, strict firewalls, and **CGNAT**, including multiple players on the same home network.
 - All players in a `[Relay]` room connect outbound to the lobby's built-in UDP relay server, which opens a dedicated ephemeral UDP port for that room and forwards traffic only between players in the room.
 - On Windows, if prompted by **Windows Defender Firewall** when `Play.exe` launches, allow access on both **Private** and **Public** networks.
 
-> **Note:** Relay rooms share a limited number of concurrent server slots and add an extra network hop, so **Direct P2P (unchecking `Relay`) is recommended** whenever all players can port forward or are on the same LAN.
+> **Note:** Relay rooms share a limited number of concurrent server slots and add an extra network hop, so **Direct P2P in a `Standard` room (unchecking `Relay`) is recommended** for 2–4 player groups when everyone can port forward or is on the same LAN.
 
 ---
 
-## How to Play
+## FAQ
 
-1. Launch **GSDLobby.exe** *(Windows)* or open **Play! GSD → ☰ → Lobby** *(Android)*. Your detected **Play!** version is shown under **Player**.
-2. Enter your **Name**.
-3. Leave **Your IP** blank (recommended for Relay mode and auto-detected public IP), or enter a custom `IP` / `IP:Port` for LAN or custom P2P ports.
-4. Select your **Game**. Rooms are separate per game—you will only see rooms for the game you connect with.
-5. Click **Connect**.
-6. **Create or join a room:**
-   - **Create:** Enter a room name, select **Players** (**2**, **3**, or **4**), **Dmg** (damage level **1**–**4**, default **2**), and **Time** (**120**, **150**, **180** default, or **210** seconds), uncheck **Relay** for **Direct P2P** *(recommended if all players have port forwarding or are on LAN)* or leave **Relay** checked for zero-config play, and click **Join / Create**. *(While you are the only player in your room, you can change **Players**, **Dmg**, or **Time** live without recreating it.)*
-   - **Join:** Click an existing room from the list and click **Join / Create**.
-7. Once the room is full, click **READY**.
-8. When all players are ready, the game will launch automatically.
+**Can I start playing while waiting for others to join?**
+Yes. In **Queue 2v2** or **Queue 1v1** rooms, you can click **Start Game** even while alone to play single-player Arcade. Other players can join open seats or queue up while your session is live.
+
+**If a spectator lags or leaves mid-match, does it affect the players?**
+No. Shadow Spectators receive a one-way shadow feed and never send gameplay inputs back to active cabinets—a spectator having lag spikes or disconnecting has zero impact on the live match.
+
+**How do I switch who I'm watching while spectating?**
+Press **Left** or **Right** (D-pad, arrow keys, or analog stick) to cycle cameras between active players.
+
+**Why is Relay locked on for Queue rooms?**
+Queue rooms support mid-session hot-swapping, standby rotation, and live Shadow Spectating for up to 8 players, which are coordinated through the server's UDP relay so anyone can jump in without port forwarding. Use **Standard** mode if you want Direct P2P.
+
+**Can Windows and Android players play together?**
+Yes—full Windows ↔ Android cross-play works in both **Queue** and **Standard** rooms, as long as everyone is running the same release version.
+
+**Is the bottom-left Teammate HUD (partner HP/Boost/Awakening) built in?**
+Yes. Both 16:9 widescreen adjustments and the bottom-left Teammate HUD are built natively into **Play! GSD** (Windows & Android, Vulkan & OpenGL, and Shadow Spectator)—no extra patches required.
+
+**Why does a room say "Play! version mismatch"?**
+Netplay requires identical emulator builds across all cabinets to prevent desyncs. Make sure everyone downloads the same release version from the [Releases](../../releases) page.
 
 ---
 
 ## Troubleshooting
 
 - **Windows — `Play.exe not found`**: Make sure you extracted the entire release zip and kept `GSDLobby.exe` in the same folder as `Play.exe`.
-- **Android — Missing ROM files**: Tap **Add Folder** (in the Lobby or side menu) and grant access to the folder containing `gundzaft2.zip` and `gundzaft2/gsd1dvd0.chd`.
+- **Android — Missing ROM files**: Tap **Add Folder** on the Lobby screen (or side menu) and grant access to the folder containing `gundzaft2.zip` and `gundzaft2/gsd1dvd0.chd`.
 - **Android — Disconnected when switching apps**: Allow **Notifications** for **Play! GSD** so its background lobby service stays active, and set battery usage to **Unrestricted** if your device aggressively kills background apps.
 - **Android — Graphical glitches or black screen**: Open **☰ → Settings → Video Settings → GS Handler** and try switching between **Vulkan** and **OpenGL**.
 - **`Outdated client` or `Outdated Play!` error**: Download the latest release zip *(Windows)* or APK *(Android)* from the [Releases](../../releases) page.
