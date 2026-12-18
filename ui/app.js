@@ -315,8 +315,10 @@
     }
 
     let activeRoom = null;
+    let selectedRoom = null;
     filtered.forEach((r) => {
       if (r.id === state.currentRoomId) activeRoom = r;
+      if (r.id === state.selectedRoomId) selectedRoom = r;
 
       const isQueue = r.roomType === "queue";
       const activeSeats = r.activeSeats || (r.maxPlayers || 4);
@@ -408,15 +410,15 @@
     });
 
     if (activeRoom) {
-      renderActiveRoom(activeRoom);
+      renderActiveRoom(activeRoom, false);
     } else if (checkLeftRoom && state.currentRoomId !== null) {
       handleLeftRoom();
     } else if (state.currentRoomId === null) {
-      renderActiveRoom(null);
+      renderActiveRoom(selectedRoom, Boolean(selectedRoom));
     }
   }
 
-  function renderActiveRoom(room) {
+  function renderActiveRoom(room, isPreview) {
     if (!room) {
       el.activeRoomEmpty.classList.remove("hidden");
       el.activeRoomContent.classList.add("hidden");
@@ -429,7 +431,7 @@
 
     el.activeRoomEmpty.classList.add("hidden");
     el.activeRoomContent.classList.remove("hidden");
-    el.leaveBtn.disabled = false;
+    el.leaveBtn.disabled = Boolean(isPreview);
 
     const isQueue = room.roomType === "queue";
     const activeSeats = room.activeSeats || (room.maxPlayers || 4);
@@ -443,7 +445,7 @@
     const livePart = isQueue && room.sessionActive ? "  [LIVE]" : "";
 
     el.activeRoomHeader.textContent =
-      "Room: " + room.id + " (" + room.count + "/" + maxP + ")  [" + mode + "]" + livePart + "  [Dmg " + dmg + " | " + tmr + "s]" + hashPart + "  [Play! " + playVer + "]";
+      (isPreview ? "Preview: " : "Room: ") + room.id + " (" + room.count + "/" + maxP + ")  [" + mode + "]" + livePart + "  [Dmg " + dmg + " | " + tmr + "s]" + hashPart + "  [Play! " + playVer + "]";
 
     el.playersList.innerHTML = "";
     if (isQueue) {
@@ -556,6 +558,13 @@
         });
       }
 
+      if (isPreview) {
+        el.readyBtn.disabled = true;
+        el.readyBtn.classList.remove("ready-enabled");
+        el.readyBtn.textContent = "PREVIEW — CLICK JOIN TO ENTER";
+        return;
+      }
+
       if (room.sessionActive) {
         const myPlayer =
           state.selfMemberId != null
@@ -628,7 +637,7 @@
         if (typeof p.rttMs === "number" && !Number.isNaN(p.rttMs)) {
           netText = "(" + Math.round(p.rttMs) + "ms)";
         }
-      } else {
+      } else if (!isPreview) {
         if (p.slot === state.p2pSelfSlot) {
           netText = "(You)";
         } else {
@@ -662,7 +671,11 @@
       el.playersList.appendChild(row);
     });
 
-    if (room.count === maxP) {
+    if (isPreview) {
+      el.readyBtn.disabled = true;
+      el.readyBtn.classList.remove("ready-enabled");
+      el.readyBtn.textContent = "PREVIEW — CLICK JOIN TO ENTER";
+    } else if (room.count === maxP) {
       el.readyBtn.disabled = false;
       el.readyBtn.classList.add("ready-enabled");
       el.readyBtn.textContent = "READY";
