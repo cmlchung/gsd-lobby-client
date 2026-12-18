@@ -11,16 +11,7 @@ When a room is full and all players ready up, GSD Lobby automatically configures
 ### Windows
 
 1. Download and extract the latest `*-windows-x64.zip` from the [Releases](../../releases) page. It bundles both `GSDLobby.exe` and the compatible **Play!** emulator (`Play.exe`).
-2. Launch `Play.exe` once to create the `Play Data Files` folder under your `Documents` directory. While it is open, you can also configure your controls under **Options → Controller Manager...** using the mapping below, then close `Play.exe`:
-
-   | Play! Button | In-Game Action |
-   | :--- | :--- |
-   | **Cross** | Beam *(Button 1)* |
-   | **Circle** | Melee *(Button 2)* |
-   | **Triangle** | Booster *(Button 3)* |
-   | **Square** | Target Lock *(Button 4)* |
-
-   *(Optional 2-button and 3-button combo bindings for Cross / Circle / Triangle / Square are also available in Controller Manager. Both D-pad and left analog stick work for movement.)*
+2. Launch `Play.exe` once to create the `Play Data Files` folder under your `Documents` directory, then close it. *(Keyboard and standard gamepads are auto-configured out of the box; customize bindings anytime under **Options → Controller Manager...**.)*
 3. Press `Win + R`, paste `shell:personal\Play Data Files\arcaderoms`, and press **Enter** to open the folder. Place the game files inside:
    - `gundzaft2.zip`
    - `gundzaft2\gsd1dvd0.chd`
