@@ -27,7 +27,7 @@ import zipfile
 import socketio
 import webview
 
-APP_VERSION = "1.1.0-beta.4"
+APP_VERSION = "1.1.0-beta.5"
 
 
 def install_websocket_ssl_lock():
@@ -881,6 +881,7 @@ class PlayQueueController:
         self._sender_id: int = 0
         self._snap_armed: bool = False
         self._pending_spectate_cmd: str | None = None
+        self._last_spectate_meta: str = ""
         self._last_assign: dict | None = None
         self._rx_thread: threading.Thread | None = None
 
@@ -968,6 +969,12 @@ class PlayQueueController:
         with self._lock:
             self._snap_armed = bool(armed)
         self._send_cmd(f"SNAP_ARM {1 if armed else 0}")
+
+    def send_spectate_meta(self, payload: str):
+        text = str(payload or "")
+        with self._lock:
+            self._last_spectate_meta = text
+        self._send_cmd(f"SPECTATE_META {text}" if text else "SPECTATE_META CLEAR")
 
     def send_spectate_load(self, shadow_slot: int, shadow_cab: int, snap_prod: int, snap_fed: list[int], snap_path: str):
         f = [int(snap_fed[i]) if i < len(snap_fed) else 0 for i in range(4)]
@@ -1088,8 +1095,11 @@ class PlayQueueController:
             self._on_client_state("booting", sid)
             with self._lock:
                 armed = self._snap_armed
+                meta = self._last_spectate_meta
             if armed:
                 self._send_cmd("SNAP_ARM 1")
+            if meta:
+                self._send_cmd(f"SPECTATE_META {meta}")
         elif kind == "ATTRACT_READY":
             is_sb = kv.get("standby") == "1"
             self._on_client_state("standby" if is_sb else "active", sid)
@@ -1098,13 +1108,19 @@ class PlayQueueController:
                 with self._lock:
                     pending = self._pending_spectate_cmd
                     self._pending_spectate_cmd = None
+                    meta = self._last_spectate_meta
+                if meta:
+                    self._send_cmd(f"SPECTATE_META {meta}")
                 if pending:
                     self._send_cmd(pending)
             else:
                 with self._lock:
                     armed = self._snap_armed
+                    meta = self._last_spectate_meta
                 if armed:
                     self._send_cmd("SNAP_ARM 1")
+                if meta:
+                    self._send_cmd(f"SPECTATE_META {meta}")
         elif kind == "ACTIVE":
             with self._lock:
                 self._pending_spectate_cmd = None
@@ -1113,20 +1129,30 @@ class PlayQueueController:
             self._on_status(f"Active in Cab {slot} — press Start to challenge!")
             with self._lock:
                 armed = self._snap_armed
+                meta = self._last_spectate_meta
             if armed:
                 self._send_cmd("SNAP_ARM 1")
+            if meta:
+                self._send_cmd(f"SPECTATE_META {meta}")
         elif kind == "STANDBY_READY":
             self._on_client_state("standby", sid)
             self._on_status("Standby Ready — waiting to spectate or play")
             with self._lock:
                 pending = self._pending_spectate_cmd
                 self._pending_spectate_cmd = None
+                meta = self._last_spectate_meta
+            if meta:
+                self._send_cmd(f"SPECTATE_META {meta}")
             if pending:
                 self._send_cmd(pending)
         elif kind == "SPECTATING":
             cab = kv.get("cab", "1")
             self._on_client_state("observing", sid)
             self._on_status(f"Spectating live match (P{cab} view — Left/Right to switch)")
+            with self._lock:
+                meta = self._last_spectate_meta
+            if meta:
+                self._send_cmd(f"SPECTATE_META {meta}")
         elif kind == "SPECTATE_POV":
             slot = kv.get("slot", "1")
             self._on_status(f"Spectating live match (P{slot} view — Left/Right to switch)")
@@ -1220,6 +1246,7 @@ class LobbyBridge:
         self._queue_snap_upload_path: str | None = None
         self._queue_snap_socket_id: str | None = None
         self._queue_dl_snap_file: str | None = None
+        self._self_member_id: str | None = None
         self._last_damage_level: int = DEFAULT_DAMAGE_LEVEL
         self._last_timer: int = DEFAULT_TIMER
 
@@ -1288,6 +1315,8 @@ class LobbyBridge:
                 server_game = info.get("game")
                 if server_game in SUPPORTED_GAMES:
                     self._connected_game = server_game
+                if info.get("selfMemberId"):
+                    self._self_member_id = str(info.get("selfMemberId"))
                 self._emit_ui(
                     "server_info",
                     {
@@ -1306,6 +1335,7 @@ class LobbyBridge:
                 self._p2p_prober.stop()
                 self._p2p_self_slot = None
                 self._current_room = None
+            self._push_spectate_meta()
             self._emit_ui("rooms_update", {"rooms": self._rooms_data})
 
         @self._sio.on("online_count")
@@ -1321,11 +1351,14 @@ class LobbyBridge:
             use_relay = data.get("useRelay")
             self_slot = data.get("selfSlot")
             self._current_room = room_id
+            if data.get("selfMemberId"):
+                self._self_member_id = str(data.get("selfMemberId"))
             if use_relay is True:
                 self._p2p_prober.stop()
                 self._p2p_self_slot = None
             elif isinstance(self_slot, int):
                 self._p2p_self_slot = self_slot
+            self._push_spectate_meta()
             self._emit_ui(
                 "joined_room",
                 {
@@ -1355,6 +1388,7 @@ class LobbyBridge:
         @self._sio.on("left_room")
         def on_left():
             self._p2p_prober.stop()
+            self._queue_ctrl.send_spectate_meta("")
             self._queue_ctrl.stop(terminate_if_standby=True)
             self._p2p_self_slot = None
             self._current_room = None
@@ -1388,6 +1422,54 @@ class LobbyBridge:
         def on_queue_spectate_snap(data):
             if isinstance(data, dict):
                 threading.Thread(target=self._download_and_spectate, args=(data,), daemon=True).start()
+
+    @staticmethod
+    def _encode_meta_field(text: str) -> str:
+        s = str(text or "").replace("\r", " ").replace("\n", " ").strip()
+        return s.replace("%", "%25").replace("|", "%7C")
+
+    def _build_spectate_meta(self) -> str:
+        if not self._current_room:
+            return ""
+        room = next((r for r in self._rooms_data if r.get("id") == self._current_room), None)
+        if not room or room.get("roomType") != "queue":
+            return ""
+
+        active_seats = 2 if room.get("activeSeats") == 2 else 4
+        seat_names = ["", "", "", ""]
+        for s in room.get("seats") or []:
+            slot = int(s.get("slot") or 0)
+            if 1 <= slot <= 4 and s.get("occupied"):
+                seat_names[slot - 1] = str(s.get("name") or "Player").strip()
+
+        q_entries = room.get("queue") or []
+        shown = []
+        self_entry = None
+        for idx, q in enumerate(q_entries):
+            pos = int(q.get("pos") or (idx + 1))
+            name = str(q.get("name") or "Player").strip()
+            is_self = bool(self._self_member_id and q.get("memberId") == self._self_member_id)
+            label = f"{name} (#{pos} You)" if is_self else name
+            if idx < 3:
+                shown.append(label)
+            elif is_self:
+                self_entry = label
+
+        next_up = ", ".join(shown)
+        if len(q_entries) > 3:
+            extra = len(q_entries) - 3
+            if self_entry:
+                next_up += f", ..., {self_entry}"
+            else:
+                next_up += f" +{extra}"
+
+        fields = [self._encode_meta_field(n) for n in seat_names]
+        fields.append(self._encode_meta_field(next_up))
+        fields.append(str(active_seats))
+        return "|".join(fields)
+
+    def _push_spectate_meta(self):
+        self._queue_ctrl.send_spectate_meta(self._build_spectate_meta())
 
     def _on_queue_snap_ready(self, info: dict):
         snap_rel = self._queue_snap_upload_path

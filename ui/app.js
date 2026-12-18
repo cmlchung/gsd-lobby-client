@@ -469,13 +469,6 @@
         nameSpan.textContent = s.occupied ? s.name : "(Open Seat)";
         info.appendChild(nameSpan);
 
-        if (s.occupied && typeof s.streak === "number" && s.streak > 0) {
-          const stBadge = document.createElement("span");
-          stBadge.className = "player-streak";
-          stBadge.textContent = s.streak + "W";
-          info.appendChild(stBadge);
-        }
-
         if (s.occupied && typeof s.rttMs === "number" && !Number.isNaN(s.rttMs)) {
           const netSpan = document.createElement("span");
           netSpan.className = "player-net";
