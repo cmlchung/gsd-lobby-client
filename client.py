@@ -27,7 +27,7 @@ import zipfile
 import socketio
 import webview
 
-APP_VERSION = "1.0.12-beta.3"
+APP_VERSION = "1.1.0-beta.4"
 
 
 def install_websocket_ssl_lock():
@@ -146,7 +146,7 @@ def resource_path(relative_path: str) -> str:
     return os.path.join(base, relative_path)
 
 
-def load_build_config() -> tuple[str, str]:
+def load_build_config() -> tuple[str, str, str]:
     cfg_path = resource_path("build_config.json")
     data = {}
     if os.path.isfile(cfg_path):
@@ -155,11 +155,12 @@ def load_build_config() -> tuple[str, str]:
 
     server_url = data.get("SERVER_URL") or os.environ.get("SERVER_URL", "")
     lobby_secret = data.get("LOBBY_SECRET") or os.environ.get("LOBBY_SECRET", "")
+    app_version = re.sub(r"^v", "", str(data.get("APP_VERSION") or "").strip(), flags=re.I) or APP_VERSION
 
-    return server_url, lobby_secret
+    return server_url, lobby_secret, app_version
 
 
-SERVER_URL, LOBBY_SECRET = load_build_config()
+SERVER_URL, LOBBY_SECRET, APP_VERSION = load_build_config()
 
 
 def get_documents_dir() -> str:
@@ -1767,8 +1768,18 @@ class LobbyBridge:
         existing = next((r for r in self._rooms_data if r.get("id") == room_id), None)
         if existing:
             room_play_ver = existing.get("playVersion")
-            base_room_ver = re.sub(r"-\d+-g[0-9a-f]+(?:-dirty)?$", "", str(room_play_ver or "").strip(), flags=re.I)
-            base_my_ver = re.sub(r"-\d+-g[0-9a-f]+(?:-dirty)?$", "", str(self._play_version or "").strip(), flags=re.I)
+            base_room_ver = re.sub(
+                r"-\d+-g[0-9a-f]+(?:-dirty)?$",
+                "",
+                re.sub(r"^v", "", str(room_play_ver or "").strip(), flags=re.I),
+                flags=re.I,
+            )
+            base_my_ver = re.sub(
+                r"-\d+-g[0-9a-f]+(?:-dirty)?$",
+                "",
+                re.sub(r"^v", "", str(self._play_version or "").strip(), flags=re.I),
+                flags=re.I,
+            )
             if (
                 room_play_ver
                 and room_play_ver != "unknown"

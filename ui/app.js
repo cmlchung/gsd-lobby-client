@@ -272,7 +272,10 @@
   }
 
   function stripPlayGitSuffix(ver) {
-    return String(ver || "").trim().replace(/-\d+-g[0-9a-f]+(?:-dirty)?$/i, "");
+    return String(ver || "")
+      .trim()
+      .replace(/^v/i, "")
+      .replace(/-\d+-g[0-9a-f]+(?:-dirty)?$/i, "");
   }
 
   function isVersionMismatch(roomPlayVer) {
