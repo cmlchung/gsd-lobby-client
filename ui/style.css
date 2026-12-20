@@ -699,6 +699,108 @@ html, body {
   justify-content: flex-end;
 }
 
+/* Subtle dark scrollbars for internal lists */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #333c4f;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #47536b;
+}
+
+/* Desktop compact single-screen layout (no outer window scroll) */
+@media (min-width: 521px) and (min-height: 540px) {
+  .main-scroll {
+    overflow-y: hidden;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .card {
+    padding: 8px 11px;
+    gap: 6px;
+  }
+
+  .card-grow {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  .rooms-list {
+    min-height: 74px;
+    max-height: 126px;
+    flex: 0 1 auto;
+  }
+
+  .room-item {
+    padding: 6px 9px;
+  }
+
+  .room-controls {
+    gap: 6px;
+  }
+
+  .input-sm,
+  .select-sm {
+    padding: 5px 8px;
+  }
+
+  .action-buttons .btn {
+    padding: 6px 13px;
+  }
+
+  .active-room {
+    flex: 1 1 0;
+    min-height: 96px;
+    padding: 8px 10px;
+    overflow: hidden;
+  }
+
+  .active-room-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    gap: 4px;
+  }
+
+  .active-room-header {
+    flex: 0 0 auto;
+    padding-bottom: 5px;
+  }
+
+  .players-list {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    gap: 2px;
+  }
+
+  .player-row {
+    padding: 2px 4px;
+  }
+
+  .queue-section-label {
+    margin-top: 2px;
+    padding: 1px 4px;
+  }
+
+  .btn-ready {
+    padding: 9px 14px;
+    font-size: 13px;
+  }
+}
+
 /* Mobile touch-friendly tweaks */
 @media (max-width: 520px) {
   body {

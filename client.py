@@ -1986,9 +1986,9 @@ def main():
         f"GSD Lobby v{APP_VERSION}",
         url=ui_index,
         js_api=bridge,
-        width=580,
-        height=720,
-        min_size=(420, 560),
+        width=620,
+        height=760,
+        min_size=(460, 600),
         background_color="#12151c",
     )
     bridge._attach_window(window)
