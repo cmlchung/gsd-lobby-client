@@ -27,7 +27,7 @@ import zipfile
 import socketio
 import webview
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 
 
 def install_websocket_ssl_lock():
