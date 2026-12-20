@@ -790,6 +790,7 @@ def update_config_xml(
     standby: bool = False,
     ctrl_port: int = 0,
     ctrl_token: str = "",
+    player_names: str = "",
 ):
     if os.path.exists(CONFIG_XML):
         tree = ET.parse(CONFIG_XML)
@@ -804,6 +805,7 @@ def update_config_xml(
     set_preference(root, "ps2.arcade.ethernet.standby", "boolean", "true" if standby else "false")
     set_preference(root, "ps2.arcade.lobby.ctrlport", "integer", str(max(0, min(65535, int(ctrl_port or 0)))))
     set_preference(root, "ps2.arcade.lobby.ctrltoken", "string", str(ctrl_token or ""))
+    set_preference(root, "ps2.arcade.lobby.names", "string", str(player_names or ""))
     set_preference(root, "ps2.arcade.lockstep.delay", "integer", str(safe_delay))
     if isinstance(rollback_frames, int) and not isinstance(rollback_frames, bool):
         safe_rb = max(0, min(8, int(rollback_frames)))
@@ -829,6 +831,7 @@ def launch_play(
     standby: bool = False,
     ctrl_port: int = 0,
     ctrl_token: str = "",
+    player_names: str = "",
 ):
     validate_game_id(game_id)
     if targets:
@@ -852,6 +855,7 @@ def launch_play(
         standby=standby,
         ctrl_port=ctrl_port,
         ctrl_token=ctrl_token,
+        player_names=player_names,
     )
     return subprocess.Popen(
         [PLAY_EXE, "--arcade", game_id],
@@ -1703,6 +1707,13 @@ class LobbyBridge:
                 else None
             )
             delay_steps = sanitize_delay_steps(data.get("delaySteps"))
+            seat_names = ["", "", "", ""]
+            if active_room is not None:
+                for p in active_room.get("players") or []:
+                    pslot = int(p.get("slot") or 0)
+                    if 1 <= pslot <= 4:
+                        seat_names[pslot - 1] = self._encode_meta_field(p.get("name") or "")
+            player_names = "|".join(seat_names) if any(seat_names) else ""
             self._emit_ui(
                 "status",
                 {"text": f"Launching {game_id} (D{damage_level}/{timer}s) as P{slot}..."},
@@ -1717,6 +1728,7 @@ class LobbyBridge:
                 lockstep_delay=lockstep_delay,
                 rollback_frames=rollback_frames,
                 delay_steps=delay_steps,
+                player_names=player_names,
             )
         except Exception as e:
             self._show_dialog("Launch Failed", str(e), is_error=True)
