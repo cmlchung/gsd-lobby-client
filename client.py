@@ -976,6 +976,12 @@ class PlayQueueController:
             self._last_spectate_meta = text
         self._send_cmd(f"SPECTATE_META {text}" if text else "SPECTATE_META CLEAR")
 
+    def send_peer_left(self, cab_id: int, sender_id: int = 0):
+        if cab_id < 0 or cab_id >= 4:
+            return
+        cmd = f"PEER_LEFT {int(cab_id)} {int(sender_id) & 0xFFFFFFFF:x}" if sender_id else f"PEER_LEFT {int(cab_id)}"
+        self._send_cmd(cmd)
+
     def send_spectate_load(self, shadow_slot: int, shadow_cab: int, snap_prod: int, snap_fed: list[int], snap_path: str):
         f = [int(snap_fed[i]) if i < len(snap_fed) else 0 for i in range(4)]
         cmd = f"SPECTATE_LOAD {int(shadow_slot)} {int(shadow_cab)} {int(snap_prod)} {f[0]} {f[1]} {f[2]} {f[3]} {snap_path}"
@@ -1422,6 +1428,18 @@ class LobbyBridge:
         def on_queue_spectate_snap(data):
             if isinstance(data, dict):
                 threading.Thread(target=self._download_and_spectate, args=(data,), daemon=True).start()
+
+        @self._sio.on("peer_left")
+        def on_peer_left(data):
+            if isinstance(data, dict):
+                slot = int(data.get("slot") or 0)
+                if 1 <= slot <= 4:
+                    sid_raw = data.get("senderId") or 0
+                    try:
+                        sid = int(sid_raw, 16) if isinstance(sid_raw, str) else int(sid_raw)
+                    except (ValueError, TypeError):
+                        sid = 0
+                    self._queue_ctrl.send_peer_left(slot - 1, sid)
 
     @staticmethod
     def _encode_meta_field(text: str) -> str:
