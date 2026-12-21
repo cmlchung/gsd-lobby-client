@@ -1497,7 +1497,13 @@ class LobbyBridge:
         snap_rel = self._queue_snap_upload_path
         sid = self._queue_snap_socket_id or self._sio.get_sid()
         local_path = info.get("path") or ""
-        if not snap_rel or not sid or not SERVER_URL or not os.path.isfile(local_path):
+        if (
+            not snap_rel
+            or not re.fullmatch(r"/queue-snap/[0-9a-f]{16}", snap_rel, re.IGNORECASE)
+            or not sid
+            or not SERVER_URL
+            or not os.path.isfile(local_path)
+        ):
             return
 
         def _upload():
@@ -1539,8 +1545,13 @@ class LobbyBridge:
     def _download_and_spectate(self, data: dict):
         snap_rel = str(data.get("snapPath") or "")
         sid = str(data.get("socketId") or "") or self._sio.get_sid()
-        if not snap_rel or not sid or not SERVER_URL:
+        if (
+            not re.fullmatch(r"/queue-snap/[0-9a-f]{16}", snap_rel, re.IGNORECASE)
+            or not sid
+            or not SERVER_URL
+        ):
             return
+        max_snap_bytes = 32 * 1024 * 1024
         try:
             url = f"{SERVER_URL.rstrip('/')}{snap_rel}"
             req = urllib.request.Request(
@@ -1552,7 +1563,20 @@ class LobbyBridge:
                 },
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
-                blob = resp.read()
+                cl = resp.headers.get("Content-Length")
+                if cl and cl.isdigit() and int(cl) > max_snap_bytes:
+                    return
+                chunks = []
+                total = 0
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_snap_bytes:
+                        return
+                    chunks.append(chunk)
+                blob = b"".join(chunks)
             if not blob:
                 return
             fd, tmp_path = tempfile.mkstemp(prefix="gsd_spec_", suffix=".st")
