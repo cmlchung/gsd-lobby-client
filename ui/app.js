@@ -29,6 +29,12 @@
   // DOM elements
   const el = {
     playVersionBadge: document.getElementById("play-version-badge"),
+    updateBanner: document.getElementById("update-banner"),
+    updateTitle: document.getElementById("update-title"),
+    updateNotes: document.getElementById("update-notes"),
+    updateBtn: document.getElementById("update-btn"),
+    updateDismissBtn: document.getElementById("update-dismiss-btn"),
+    updateProgress: document.getElementById("update-progress"),
     nameInput: document.getElementById("name-input"),
     ipInput: document.getElementById("ip-input"),
     gameSelect: document.getElementById("game-select"),
@@ -148,6 +154,78 @@
 
     el.modalBackdrop.classList.remove("hidden");
     el.modalOkBtn.focus();
+  }
+
+  let updateState = {
+    available: false,
+    busy: false,
+    dismissed: false,
+    version: "",
+    notes: "",
+  };
+
+  function handleUpdateEvent(data) {
+    if (!data || !el.updateBanner) return;
+    const status = data.status || "";
+    if (status === "available") {
+      updateState.available = true;
+      updateState.busy = false;
+      updateState.version = data.version || "";
+      updateState.notes = (data.notes || "").trim();
+      if (data.forceShow) updateState.dismissed = false;
+      if (updateState.dismissed) return;
+      el.updateBanner.classList.remove("hidden", "update-error");
+      el.updateTitle.textContent = "Update available: v" + updateState.version;
+      if (updateState.notes) {
+        el.updateNotes.textContent = updateState.notes;
+        el.updateNotes.classList.remove("hidden");
+      } else {
+        el.updateNotes.classList.add("hidden");
+      }
+      el.updateBtn.textContent = "Update";
+      el.updateBtn.disabled = false;
+      el.updateBtn.classList.remove("hidden");
+      el.updateDismissBtn.classList.remove("hidden");
+      el.updateProgress.classList.add("hidden");
+    } else if (status === "downloading" || status === "installing") {
+      updateState.busy = true;
+      updateState.dismissed = false;
+      el.updateBanner.classList.remove("hidden", "update-error");
+      el.updateTitle.textContent = data.message || (status === "downloading" ? "Downloading update..." : "Installing update...");
+      el.updateNotes.classList.add("hidden");
+      el.updateBtn.disabled = true;
+      el.updateBtn.textContent = status === "downloading" ? "Downloading..." : "Installing...";
+      el.updateDismissBtn.classList.add("hidden");
+      if (typeof data.percent === "number" && data.percent >= 0) {
+        el.updateProgress.value = Math.max(0, Math.min(100, data.percent));
+        el.updateProgress.classList.remove("hidden");
+      } else {
+        el.updateProgress.classList.add("hidden");
+      }
+    } else if (status === "ready") {
+      updateState.busy = false;
+      el.updateBanner.classList.remove("hidden", "update-error");
+      el.updateTitle.textContent = data.message || "Update ready";
+      el.updateBtn.textContent = "Install";
+      el.updateBtn.disabled = false;
+      el.updateDismissBtn.classList.remove("hidden");
+      el.updateProgress.classList.add("hidden");
+    } else if (status === "error") {
+      updateState.busy = false;
+      el.updateBanner.classList.remove("hidden");
+      el.updateBanner.classList.add("update-error");
+      el.updateTitle.textContent = data.message || "Update failed";
+      el.updateNotes.classList.add("hidden");
+      el.updateBtn.textContent = "Retry";
+      el.updateBtn.disabled = false;
+      el.updateBtn.classList.toggle("hidden", !updateState.available);
+      el.updateDismissBtn.classList.remove("hidden");
+      el.updateProgress.classList.add("hidden");
+    } else if (status === "up_to_date") {
+      updateState.available = false;
+      updateState.busy = false;
+      el.updateBanner.classList.add("hidden");
+    }
   }
 
   function closeModal() {
@@ -801,6 +879,13 @@
 
       case "dialog":
         showModal(data.title || "Lobby", data.message || "");
+        if (/Outdated\s+(client|Play!)/i.test(String(data.message || ""))) {
+          Host.call("checkForUpdates", { forceShow: true });
+        }
+        break;
+
+      case "update":
+        handleUpdateEvent(data);
         break;
     }
   };
@@ -881,6 +966,21 @@
     Host.call("pickRomFolder");
   });
 
+  if (el.updateBtn) {
+    el.updateBtn.addEventListener("click", () => {
+      if (updateState.busy) return;
+      Host.call("startUpdate");
+    });
+  }
+
+  if (el.updateDismissBtn) {
+    el.updateDismissBtn.addEventListener("click", () => {
+      if (updateState.busy) return;
+      updateState.dismissed = true;
+      el.updateBanner.classList.add("hidden");
+    });
+  }
+
   el.modalOkBtn.addEventListener("click", closeModal);
   el.modalBackdrop.addEventListener("click", (ev) => {
     if (ev.target === el.modalBackdrop) closeModal();
@@ -941,6 +1041,7 @@
     updateRoomModeUI();
     await refreshRomPreview();
     renderRooms();
+    Host.call("checkForUpdates", { forceShow: false });
   }
 
   // Wait for pywebview API if running on Windows desktop; run immediately on Android WebView

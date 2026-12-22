@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes
 import errno
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -10,6 +11,7 @@ import random
 import re
 import secrets
 import select
+import shutil
 import socket
 import ssl
 import struct
@@ -28,6 +30,139 @@ import socketio
 import webview
 
 APP_VERSION = "1.1.2"
+GITHUB_REPO = "cmlchung/gsd-lobby-client"
+GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+GITHUB_RELEASE_DOWNLOAD_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
+GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
+ALLOWED_UPDATE_CDN_HOSTS = {"objects.githubusercontent.com", "release-assets.githubusercontent.com"}
+UPDATE_MAX_BYTES = 150 * 1024 * 1024  # 150 MiB safety cap
+
+
+def parse_sha256_digest(digest_str: str) -> str | None:
+    s = str(digest_str or "").strip().lower()
+    if not s:
+        return None
+    m = re.match(r"^sha256:([0-9a-f]{64})$", s)
+    if not m:
+        raise ValueError("Malformed asset SHA-256 digest from GitHub API.")
+    return m.group(1)
+
+
+class _StrictUpdateRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_allowed_update_url(newurl):
+            raise RuntimeError(f"Blocked redirect to untrusted host during update download.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def parse_semver(ver_str: str) -> tuple[int, int, int, int, int] | None:
+    """Parse X.Y.Z[-beta.N] into a comparable tuple where stable > beta."""
+    s = re.sub(r"^v", "", str(ver_str or "").strip(), flags=re.I)
+    s = re.sub(r"-\d+-g[0-9a-f]+(?:-dirty)?$", "", s, flags=re.I)
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-(?:beta|rc|alpha)\.?(\d+))?$", s, flags=re.I)
+    if not m:
+        return None
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if m.group(4) is None:
+        return (major, minor, patch, 1, 0)
+    return (major, minor, patch, 0, int(m.group(4)))
+
+
+def is_newer_version(latest: str, current: str) -> bool:
+    a = parse_semver(latest)
+    b = parse_semver(current)
+    if a is None or b is None:
+        return False
+    return a > b
+
+
+def is_allowed_update_url(url: str) -> bool:
+    if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return False
+    parsed = urlparse(url)
+    if parsed.scheme != "https":
+        return False
+    host = (parsed.hostname or "").lower()
+    if host == "github.com":
+        return url.startswith(GITHUB_RELEASE_DOWNLOAD_PREFIX)
+    return host in ALLOWED_UPDATE_CDN_HOSTS
+
+
+def fetch_latest_github_release() -> dict | None:
+    req = urllib.request.Request(
+        GITHUB_LATEST_RELEASE_API,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"GSDLobby/{APP_VERSION}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
+    if not isinstance(data, dict) or data.get("draft") or data.get("prerelease"):
+        return None
+    tag = str(data.get("tag_name") or "").strip()
+    version = re.sub(r"^v", "", tag, flags=re.I)
+    if parse_semver(version) is None:
+        return None
+    assets = data.get("assets") or []
+    win_asset = None
+    for a in assets:
+        name = str(a.get("name") or "").lower()
+        if name.endswith(".zip") and "windows" in name:
+            win_asset = a
+            break
+    if win_asset is None:
+        for a in assets:
+            name = str(a.get("name") or "").lower()
+            if name.endswith(".zip"):
+                win_asset = a
+                break
+    if not win_asset:
+        return None
+    dl_url = str(win_asset.get("browser_download_url") or "").strip()
+    if not dl_url.startswith(GITHUB_RELEASE_DOWNLOAD_PREFIX):
+        return None
+    sha256_hex = parse_sha256_digest(win_asset.get("digest"))
+    return {
+        "version": version,
+        "tag": tag,
+        "notes": str(data.get("body") or "").strip(),
+        "url": dl_url,
+        "htmlUrl": str(data.get("html_url") or GITHUB_RELEASES_URL).strip(),
+        "size": int(win_asset.get("size") or 0),
+        "sha256": sha256_hex,
+        "assetName": str(win_asset.get("name") or f"GSDLobby-v{version}-windows-x64.zip"),
+    }
+
+
+def safe_extract_zip(zip_path: str, dest_dir: str) -> None:
+    dest_real = os.path.realpath(dest_dir)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            member_name = info.filename
+            if not member_name or member_name.startswith("/") or member_name.startswith("\\"):
+                raise ValueError(f"Unsafe zip entry path: {member_name}")
+            if re.match(r"^[A-Za-z]:", member_name):
+                raise ValueError(f"Absolute zip entry path: {member_name}")
+            target_path = os.path.realpath(os.path.join(dest_real, member_name))
+            if target_path != dest_real and not target_path.startswith(dest_real + os.sep):
+                raise ValueError(f"Zip path traversal detected: {member_name}")
+        zf.extractall(dest_real)
+
+
+def is_play_exe_running() -> bool:
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        out = subprocess.check_output(
+            ["tasklist", "/FI", "IMAGENAME eq Play.exe", "/NH"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+            timeout=5,
+        )
+        return "Play.exe" in out
+    except Exception:
+        return False
 
 
 def install_websocket_ssl_lock():
@@ -1259,6 +1394,9 @@ class LobbyBridge:
         self._self_member_id: str | None = None
         self._last_damage_level: int = DEFAULT_DAMAGE_LEVEL
         self._last_timer: int = DEFAULT_TIMER
+        self._update_lock = threading.Lock()
+        self._update_info: dict | None = None
+        self._update_busy: bool = False
 
         self._bind_socket_events()
 
@@ -2003,6 +2141,220 @@ class LobbyBridge:
             webbrowser.open(url)
             return {"ok": True}
         return {"ok": False}
+
+    def checkForUpdates(self, payload=None):
+        force_show = bool((payload or {}).get("forceShow", False))
+
+        def _check():
+            try:
+                info = fetch_latest_github_release()
+                if not info:
+                    return
+                latest = info["version"]
+                self._play_version = get_play_version()
+                needs_update = is_newer_version(latest, APP_VERSION) or (
+                    bool(self._play_version)
+                    and self._play_version != "unknown"
+                    and is_newer_version(latest, self._play_version)
+                )
+                if needs_update:
+                    with self._update_lock:
+                        self._update_info = info
+                    self._emit_ui(
+                        "update",
+                        {
+                            "status": "available",
+                            "version": latest,
+                            "notes": info["notes"],
+                            "forceShow": force_show,
+                        },
+                    )
+                elif force_show:
+                    self._emit_ui("update", {"status": "up_to_date"})
+            except Exception:
+                pass
+
+        threading.Thread(target=_check, daemon=True).start()
+        return {"ok": True}
+
+    def startUpdate(self):
+        with self._update_lock:
+            if self._update_busy:
+                return {"ok": False}
+            info = dict(self._update_info) if self._update_info else None
+            if not info:
+                return {"ok": False}
+            self._update_busy = True
+
+        if not getattr(sys, "frozen", False):
+            with self._update_lock:
+                self._update_busy = False
+            self.openUrl({"url": info.get("htmlUrl") or GITHUB_RELEASES_URL})
+            self._emit_ui(
+                "update",
+                {
+                    "status": "error",
+                    "message": "Running from source — opened GitHub release in browser.",
+                },
+            )
+            return {"ok": False}
+
+        def _do_update():
+            ver = info["version"]
+            dl_url = info["url"]
+            expected_sha256 = info.get("sha256")
+            pid = os.getpid()
+            work_dir = tempfile.mkdtemp(prefix="gsd_upd_")
+            zip_path = os.path.join(work_dir, "update.zip")
+            stage_dir = os.path.join(work_dir, "stage")
+            ps1_path = os.path.join(work_dir, "apply_update.ps1")
+            try:
+                self._queue_ctrl.stop(terminate_if_standby=True)
+                if is_play_exe_running():
+                    raise RuntimeError("Please close Play.exe first, then click Retry.")
+
+                self._emit_ui(
+                    "update",
+                    {
+                        "status": "downloading",
+                        "percent": 0,
+                        "message": f"Downloading v{ver}...",
+                    },
+                )
+                opener = urllib.request.build_opener(_StrictUpdateRedirectHandler())
+                req = urllib.request.Request(
+                    dl_url,
+                    headers={"User-Agent": f"GSDLobby/{APP_VERSION}"},
+                )
+                downloaded = 0
+                last_emit_t = 0.0
+                hasher = hashlib.sha256()
+                with opener.open(req, timeout=60) as resp:
+                    if not is_allowed_update_url(resp.geturl()):
+                        raise RuntimeError("Blocked unexpected redirect URL during update download.")
+                    total = int(resp.headers.get("Content-Length") or info.get("size") or 0)
+                    if total > UPDATE_MAX_BYTES:
+                        raise RuntimeError("Update package exceeds maximum allowed size.")
+                    with open(zip_path, "wb") as out_f:
+                        while True:
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            downloaded += len(chunk)
+                            if downloaded > UPDATE_MAX_BYTES:
+                                raise RuntimeError("Update download exceeded maximum allowed size.")
+                            hasher.update(chunk)
+                            out_f.write(chunk)
+                            now = time.monotonic()
+                            if now - last_emit_t >= 0.15 or (total > 0 and downloaded >= total):
+                                last_emit_t = now
+                                pct = int(downloaded * 100 / total) if total > 0 else 0
+                                dl_mb = downloaded / (1024 * 1024)
+                                tot_mb = total / (1024 * 1024) if total > 0 else 0.0
+                                msg = (
+                                    f"Downloading v{ver}... {pct}% ({dl_mb:.1f} / {tot_mb:.1f} MB)"
+                                    if total > 0
+                                    else f"Downloading v{ver}... ({dl_mb:.1f} MB)"
+                                )
+                                self._emit_ui(
+                                    "update",
+                                    {"status": "downloading", "percent": pct, "message": msg},
+                                )
+
+                if expected_sha256:
+                    actual_sha256 = hasher.hexdigest().lower()
+                    if not hmac.compare_digest(actual_sha256, expected_sha256):
+                        raise RuntimeError("Downloaded update failed SHA-256 integrity verification.")
+
+                self._emit_ui(
+                    "update",
+                    {"status": "installing", "percent": 100, "message": f"Extracting v{ver}..."},
+                )
+                os.makedirs(stage_dir, exist_ok=True)
+                safe_extract_zip(zip_path, stage_dir)
+
+                if not os.path.isfile(os.path.join(stage_dir, "GSDLobby.exe")) or not os.path.isfile(
+                    os.path.join(stage_dir, "Play.exe")
+                ):
+                    raise RuntimeError("Downloaded archive is missing GSDLobby.exe or Play.exe.")
+
+                if is_play_exe_running():
+                    raise RuntimeError("Please close Play.exe first, then click Retry.")
+
+                self._emit_ui(
+                    "update",
+                    {"status": "installing", "percent": 100, "message": f"Installing v{ver} & restarting..."},
+                )
+
+                def ps_quote(s: str) -> str:
+                    return "'" + s.replace("'", "''") + "'"
+
+                ps_script = f"""$ErrorActionPreference = 'Stop'
+$parentPid = {pid}
+$workDir = {ps_quote(work_dir)}
+$stage = {ps_quote(stage_dir)}
+$target = {ps_quote(APP_DIR)}
+
+for ($i = 0; $i -lt 60; $i++) {{
+    if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 250
+}}
+
+$copied = $false
+for ($attempt = 0; $attempt -lt 20; $attempt++) {{
+    try {{
+        Get-ChildItem -Path $stage -Force | ForEach-Object {{
+            Copy-Item -Path $_.FullName -Destination $target -Recurse -Force
+        }}
+        $copied = $true
+        break
+    }} catch {{
+        Start-Sleep -Milliseconds 500
+    }}
+}}
+
+if ($copied) {{
+    Start-Process -FilePath (Join-Path $target 'GSDLobby.exe') -WorkingDirectory $target
+}}
+Remove-Item -Path $workDir -Recurse -Force -ErrorAction SilentlyContinue
+"""
+                with open(ps1_path, "w", encoding="utf-8") as sf:
+                    sf.write(ps_script)
+
+                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+                    subprocess, "DETACHED_PROCESS", 0
+                )
+                subprocess.Popen(
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-File",
+                        ps1_path,
+                    ],
+                    creationflags=creation_flags,
+                    close_fds=True,
+                )
+
+                # Exit cleanly so the detached PowerShell script swaps binaries and relaunches
+                self._on_close()
+                try:
+                    if self._window is not None:
+                        self._window.destroy()
+                except Exception:
+                    pass
+                os._exit(0)
+            except Exception as e:
+                shutil.rmtree(work_dir, ignore_errors=True)
+                with self._update_lock:
+                    self._update_busy = False
+                self._emit_ui("update", {"status": "error", "message": f"Update failed: {e}"})
+
+        threading.Thread(target=_do_update, daemon=True).start()
+        return {"ok": True}
 
     def _on_close(self):
         self._closed = True

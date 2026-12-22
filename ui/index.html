@@ -10,6 +10,21 @@
 <body>
   <div class="app">
     <div class="main-scroll">
+      <!-- Auto-Update Banner (hidden when up to date) -->
+      <section class="update-banner hidden" id="update-banner">
+        <div class="update-top">
+          <div class="update-info">
+            <span class="update-title" id="update-title">Update available</span>
+            <span class="update-notes hidden" id="update-notes"></span>
+          </div>
+          <div class="update-actions">
+            <button class="btn btn-primary btn-sm" id="update-btn" type="button">Update</button>
+            <button class="btn btn-ghost btn-sm" id="update-dismiss-btn" type="button" title="Dismiss">&times;</button>
+          </div>
+        </div>
+        <progress class="update-progress hidden" id="update-progress" max="100" value="0"></progress>
+      </section>
+
       <!-- Player / Connection Card -->
       <section class="card" id="player-card">
         <div class="card-header">
