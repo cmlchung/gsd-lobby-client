@@ -2442,6 +2442,7 @@ class LobbyBridge:
             dl_url = info["url"]
             expected_sha256 = info.get("sha256")
             pid = os.getpid()
+            ppid = os.getppid()
             work_dir = tempfile.mkdtemp(prefix="gsd_upd_")
             zip_path = os.path.join(work_dir, "update.zip")
             stage_dir = os.path.join(work_dir, "stage")
@@ -2528,13 +2529,21 @@ class LobbyBridge:
                     return "'" + s.replace("'", "''") + "'"
 
                 ps_script = f"""$ErrorActionPreference = 'Stop'
-$parentPid = {pid}
+$waitPids = @({pid})
+if ({ppid} -gt 0) {{
+    $pp = Get-Process -Id {ppid} -ErrorAction SilentlyContinue
+    if ($pp -and $pp.ProcessName -ieq 'GSDLobby') {{ $waitPids += {ppid} }}
+}}
 $workDir = {ps_quote(work_dir)}
 $stage = {ps_quote(stage_dir)}
 $target = {ps_quote(APP_DIR)}
 
 for ($i = 0; $i -lt 60; $i++) {{
-    if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) {{ break }}
+    $alive = $false
+    foreach ($wp in $waitPids) {{
+        if (Get-Process -Id $wp -ErrorAction SilentlyContinue) {{ $alive = $true; break }}
+    }}
+    if (-not $alive) {{ break }}
     Start-Sleep -Milliseconds 250
 }}
 
@@ -2552,6 +2561,9 @@ for ($attempt = 0; $attempt -lt 20; $attempt++) {{
 }}
 
 if ($copied) {{
+    Get-ChildItem Env: | Where-Object {{
+        $_.Name -like '_PYI_*' -or $_.Name -like '_MEIPASS*' -or $_.Name -eq 'PYTHONHOME' -or $_.Name -eq 'PYTHONPATH'
+    }} | ForEach-Object {{ Remove-Item "Env:$($_.Name)" -ErrorAction SilentlyContinue }}
     Start-Process -FilePath (Join-Path $target 'GSDLobby.exe') -WorkingDirectory $target
 }}
 Remove-Item -Path $workDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -2559,8 +2571,25 @@ Remove-Item -Path $workDir -Recurse -Force -ErrorAction SilentlyContinue
                 with open(ps1_path, "w", encoding="utf-8") as sf:
                     sf.write(ps_script)
 
+                # Strip PyInstaller onefile env vars so the relaunched GSDLobby.exe does not try
+                # to load python312.dll from the old process's deleted _MEI temp directory.
+                meipass = getattr(sys, "_MEIPASS", None)
+                meipass_norm = os.path.normcase(os.path.normpath(meipass)) if meipass else ""
+                clean_env = {}
+                for k, v in os.environ.items():
+                    ku = k.upper()
+                    if ku.startswith("_PYI_") or ku.startswith("_MEIPASS") or ku in ("PYTHONHOME", "PYTHONPATH"):
+                        continue
+                    if ku == "PATH" and meipass_norm:
+                        parts = [p for p in v.split(os.pathsep) if os.path.normcase(os.path.normpath(p)) != meipass_norm]
+                        clean_env[k] = os.pathsep.join(parts)
+                    else:
+                        clean_env[k] = v
+
+                # Use CREATE_NO_WINDOW without DETACHED_PROCESS: Windows PowerShell 5.1 requires a
+                # hidden console host to execute -File scripts when spawned from a GUI (--noconsole) app.
                 creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
-                    subprocess, "DETACHED_PROCESS", 0
+                    subprocess, "CREATE_NEW_PROCESS_GROUP", 0
                 )
                 subprocess.Popen(
                     [
@@ -2573,6 +2602,10 @@ Remove-Item -Path $workDir -Recurse -Force -ErrorAction SilentlyContinue
                         "-File",
                         ps1_path,
                     ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env=clean_env,
                     creationflags=creation_flags,
                     close_fds=True,
                 )
