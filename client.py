@@ -1033,6 +1033,64 @@ def resolve_replay_path(file_name: str) -> str:
     return target
 
 
+def validate_replay_file(file_path: str) -> dict | None:
+    """Validate full .gsdrep framing, supported game, ZIP savestate magic, and exact file length."""
+    try:
+        size_bytes = os.path.getsize(file_path)
+        if size_bytes < 48 or size_bytes > 64 * 1024 * 1024:
+            return None
+        with open(file_path, "rb") as f:
+            header = f.read(12)
+            if len(header) < 12 or header[:8] != REPLAY_MAGIC:
+                return None
+            meta_len = struct.unpack("<I", header[8:12])[0]
+            if meta_len == 0 or meta_len > 65536:
+                return None
+            raw_meta = f.read(meta_len)
+            if len(raw_meta) != meta_len:
+                return None
+            meta = json.loads(raw_meta.decode("utf-8"))
+            if not isinstance(meta, dict):
+                return None
+            if meta.get("version") != 1:
+                return None
+            game_id = str(meta.get("game") or "").strip()
+            if game_id not in SUPPORTED_GAMES:
+                return None
+
+            state_len_raw = f.read(4)
+            if len(state_len_raw) != 4:
+                return None
+            state_len = struct.unpack("<I", state_len_raw)[0]
+            if state_len < 22 or state_len > 64 * 1024 * 1024:
+                return None
+            zip_magic = f.read(4)
+            if zip_magic != b"PK\x03\x04":
+                return None
+
+            inputs_hdr_pos = 12 + meta_len + 4 + state_len
+            if inputs_hdr_pos + 8 > size_bytes:
+                return None
+            f.seek(inputs_hdr_pos)
+            inputs_hdr = f.read(8)
+            if len(inputs_hdr) != 8:
+                return None
+            raw_inputs_len, comp_inputs_len = struct.unpack("<II", inputs_hdr)
+            if raw_inputs_len < 16 or raw_inputs_len > 32 * 1024 * 1024:
+                return None
+            if comp_inputs_len < 2 or comp_inputs_len > 16 * 1024 * 1024:
+                return None
+            if inputs_hdr_pos + 8 + comp_inputs_len != size_bytes:
+                return None
+        base = os.path.basename(file_path)
+        meta["fileName"] = base
+        meta["sizeBytes"] = size_bytes
+        meta["pinned"] = base.startswith("saved_")
+        return meta
+    except Exception:
+        return None
+
+
 def read_replay_metadata(file_path: str) -> dict | None:
     try:
         size_bytes = os.path.getsize(file_path)
@@ -1053,7 +1111,6 @@ def read_replay_metadata(file_path: str) -> dict | None:
         meta["fileName"] = base
         meta["sizeBytes"] = size_bytes
         meta["pinned"] = base.startswith("saved_")
-        meta["imported"] = base.startswith("imp_") or base.startswith("saved_imp_")
         return meta
     except Exception:
         return None
@@ -2338,27 +2395,34 @@ class LobbyBridge:
             src_path = chosen[0] if isinstance(chosen, (list, tuple)) else str(chosen)
             if not src_path or not os.path.isfile(src_path):
                 raise FileNotFoundError("Selected replay file not found.")
-            size_bytes = os.path.getsize(src_path)
-            if size_bytes > 64 * 1024 * 1024:
-                raise ValueError("File exceeds maximum replay size (64 MB).")
-            meta = read_replay_metadata(src_path)
-            if not meta:
-                raise ValueError("Selected file is not a valid GSD replay (.gsdrep).")
             os.makedirs(REPLAYS_DIR, exist_ok=True)
             base = os.path.basename(src_path)
             stem = base[:-7] if base.endswith(".gsdrep") else base
             stem = re.sub(r"[^A-Za-z0-9_-]", "", stem)[:64] or "replay"
-            if stem.startswith("saved_"):
-                stem = stem[6:]
-            if not stem.startswith("imp_"):
-                stem = "imp_" + stem
+            if stem.startswith("imp_"):
+                stem = stem[4:]
+            if not stem.startswith("saved_"):
+                stem = "saved_" + stem
             dst = os.path.join(REPLAYS_DIR, stem + ".gsdrep")
             for i in range(1, 100):
                 if not os.path.exists(dst):
                     break
                 dst = os.path.join(REPLAYS_DIR, f"{stem}_{i}.gsdrep")
             tmp_path = dst + ".tmp"
-            shutil.copyfile(src_path, tmp_path)
+            max_bytes = 64 * 1024 * 1024
+            copied = 0
+            with open(src_path, "rb") as src_f, open(tmp_path, "wb") as dst_f:
+                while True:
+                    chunk = src_f.read(65536)
+                    if not chunk:
+                        break
+                    copied += len(chunk)
+                    if copied > max_bytes:
+                        raise ValueError("File exceeds maximum replay size (64 MB).")
+                    dst_f.write(chunk)
+            meta = validate_replay_file(tmp_path)
+            if not meta:
+                raise ValueError("Selected file is not a valid or supported GSD replay (.gsdrep).")
             os.replace(tmp_path, dst)
             tmp_path = None
             self._emit_ui("status", {"text": f"Imported replay: {os.path.basename(dst)}"})

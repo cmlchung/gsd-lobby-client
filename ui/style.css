@@ -1023,12 +1023,6 @@ html, body {
   border: 1px solid rgba(251, 191, 36, 0.35);
 }
 
-.replay-badge-imp {
-  background: rgba(96, 165, 250, 0.16);
-  color: #93c5fd;
-  border: 1px solid rgba(96, 165, 250, 0.35);
-}
-
 .btn-icon {
   min-width: 30px;
   height: 28px;

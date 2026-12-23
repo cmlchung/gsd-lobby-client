@@ -255,13 +255,6 @@
         matchup.appendChild(resBadge);
       }
 
-      if (r.imported) {
-        const impBadge = document.createElement("span");
-        impBadge.className = "badge replay-badge-imp";
-        impBadge.textContent = "IMP";
-        matchup.appendChild(impBadge);
-      }
-
       const blue = String(r.teamBlue || "").trim();
       const red = String(r.teamRed || "").trim();
       if (blue && red) {
