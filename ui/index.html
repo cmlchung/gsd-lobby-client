@@ -166,17 +166,17 @@
       </div>
       <div class="replay-settings-bar">
         <label class="checkbox-label">
-          <input type="checkbox" id="save-replays-checkbox" checked />
+          <input type="checkbox" id="save-replays-checkbox" />
           <span>Save replays</span>
         </label>
         <label class="replay-keep-field">
           <span class="mini-label">Keep latest</span>
-          <input class="input input-sm replay-max-input" id="max-replays-input" type="number" min="1" max="100" value="20" />
+          <input class="input input-sm replay-max-input" id="max-replays-input" type="number" min="1" max="100" value="20" disabled />
         </label>
       </div>
       <div class="replays-list" id="replays-list"></div>
       <div class="modal-footer modal-footer-between">
-        <span class="replay-controls-hint">Controls: &#9664;/&#9654; POV &middot; &#9650;/&#9660; Speed (0.25x&ndash;2x) &middot; &times; Pause &middot; &#9633; Restart</span>
+        <span class="replay-controls-hint" id="replay-controls-hint">Controls: &#9664;/&#9654; POV &middot; &#9650;/&#9660; Speed (0.25x&ndash;2x) &middot; Btn 3 Pause &middot; Btn 1 Restart</span>
         <button class="btn btn-primary btn-sm" id="replays-close-btn" type="button">Close</button>
       </div>
     </div>

@@ -129,7 +129,7 @@
       name: el.nameInput.value.trim() || "Player",
       ip: el.ipInput.value.trim(),
       game: el.gameSelect.value,
-      saveReplays: el.saveReplaysCheckbox ? Boolean(el.saveReplaysCheckbox.checked) : true,
+      saveReplays: el.saveReplaysCheckbox ? Boolean(el.saveReplaysCheckbox.checked) : false,
       maxReplays,
     };
     try {
@@ -228,7 +228,7 @@
     if (items.length === 0) {
       const empty = document.createElement("div");
       empty.className = "replays-empty";
-      const enabled = el.saveReplaysCheckbox ? el.saveReplaysCheckbox.checked : true;
+      const enabled = el.saveReplaysCheckbox ? el.saveReplaysCheckbox.checked : false;
       empty.textContent = enabled
         ? "No saved replays yet. Finished matches will be saved automatically."
         : "Replay saving is turned off.";
@@ -1337,7 +1337,7 @@
       if (saved.name) el.nameInput.value = saved.name;
       if (saved.ip) el.ipInput.value = saved.ip;
       if (el.saveReplaysCheckbox) {
-        el.saveReplaysCheckbox.checked = saved.saveReplays !== false;
+        el.saveReplaysCheckbox.checked = Boolean(saved.saveReplays);
         if (el.maxReplaysInput) el.maxReplaysInput.disabled = !el.saveReplaysCheckbox.checked;
       }
       if (el.maxReplaysInput) {
@@ -1347,6 +1347,10 @@
 
       if (state.platform === "android") {
         el.pickFolderBtn.classList.remove("hidden");
+        const hintEl = document.getElementById("replay-controls-hint");
+        if (hintEl) {
+          hintEl.innerHTML = "Controls: &#9664;/&#9654; POV &middot; &#9650;/&#9660; Speed (0.25x&ndash;2x) &middot; &times; Pause &middot; &#9633; Restart";
+        }
       } else if (state.platform === "windows" && el.replaysFolderBtn) {
         el.replaysFolderBtn.classList.remove("hidden");
       }
