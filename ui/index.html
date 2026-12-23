@@ -55,7 +55,10 @@
 
         <div class="banner banner-warn hidden" id="config-warning"></div>
 
-        <button class="btn btn-primary btn-full" id="connect-btn" type="button">Connect</button>
+        <div class="player-action-row">
+          <button class="btn btn-primary player-connect-btn" id="connect-btn" type="button">Connect</button>
+          <button class="btn btn-replays" id="replays-btn" type="button">&#9654; Replays</button>
+        </div>
       </section>
 
       <!-- Lobby Rooms Card -->
@@ -147,6 +150,36 @@
       </div>
       <div class="status-right" id="online-text"></div>
     </footer>
+  </div>
+
+  <!-- Replays Modal -->
+  <div class="modal-backdrop hidden" id="replays-modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal modal-wide">
+      <div class="modal-header modal-header-row">
+        <span class="modal-title">Replays</span>
+        <div class="replay-header-actions">
+          <button class="btn btn-ghost btn-sm" id="replays-import-btn" type="button">Import</button>
+          <button class="btn btn-ghost btn-sm hidden" id="replays-folder-btn" type="button">Folder</button>
+          <button class="btn btn-ghost btn-sm" id="replays-refresh-btn" type="button">Refresh</button>
+          <button class="btn btn-ghost btn-sm" id="replays-close-x" type="button" title="Close">&times;</button>
+        </div>
+      </div>
+      <div class="replay-settings-bar">
+        <label class="checkbox-label">
+          <input type="checkbox" id="save-replays-checkbox" checked />
+          <span>Save replays</span>
+        </label>
+        <label class="replay-keep-field">
+          <span class="mini-label">Keep latest</span>
+          <input class="input input-sm replay-max-input" id="max-replays-input" type="number" min="1" max="100" value="20" />
+        </label>
+      </div>
+      <div class="replays-list" id="replays-list"></div>
+      <div class="modal-footer modal-footer-between">
+        <span class="replay-controls-hint">Controls: &#9664;/&#9654; POV &middot; &#9650; 1x/2x &middot; &#9660; Restart</span>
+        <button class="btn btn-primary btn-sm" id="replays-close-btn" type="button">Close</button>
+      </div>
+    </div>
   </div>
 
   <!-- Modal Dialog -->

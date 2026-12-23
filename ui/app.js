@@ -67,6 +67,16 @@
     modalTitle: document.getElementById("modal-title"),
     modalBody: document.getElementById("modal-body"),
     modalOkBtn: document.getElementById("modal-ok-btn"),
+    replaysBtn: document.getElementById("replays-btn"),
+    replaysModalBackdrop: document.getElementById("replays-modal-backdrop"),
+    replaysImportBtn: document.getElementById("replays-import-btn"),
+    replaysFolderBtn: document.getElementById("replays-folder-btn"),
+    replaysRefreshBtn: document.getElementById("replays-refresh-btn"),
+    replaysCloseX: document.getElementById("replays-close-x"),
+    replaysCloseBtn: document.getElementById("replays-close-btn"),
+    saveReplaysCheckbox: document.getElementById("save-replays-checkbox"),
+    maxReplaysInput: document.getElementById("max-replays-input"),
+    replaysList: document.getElementById("replays-list"),
   };
 
   // Platform Bridge Adapter (works identically on pywebview & Android WebView)
@@ -106,16 +116,268 @@
     return {};
   }
 
+  function getClampedMaxReplays() {
+    const raw = el.maxReplaysInput ? parseInt(el.maxReplaysInput.value, 10) : 20;
+    if (Number.isNaN(raw)) return 20;
+    return Math.max(1, Math.min(100, raw));
+  }
+
   function savePrefs() {
+    const maxReplays = getClampedMaxReplays();
+    if (el.maxReplaysInput) el.maxReplaysInput.value = String(maxReplays);
     const prefs = {
       name: el.nameInput.value.trim() || "Player",
       ip: el.ipInput.value.trim(),
       game: el.gameSelect.value,
+      saveReplays: el.saveReplaysCheckbox ? Boolean(el.saveReplaysCheckbox.checked) : true,
+      maxReplays,
     };
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
     } catch (_e) {}
     Host.call("savePrefs", prefs);
+  }
+
+  function formatDuration(sec) {
+    const s = Math.max(0, parseInt(sec, 10) || 0);
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return m + "m " + String(rem).padStart(2, "0") + "s";
+  }
+
+  function formatReplayDate(tsSec) {
+    if (!tsSec) return "";
+    try {
+      const d = new Date(Number(tsSec) * 1000);
+      const y = d.getFullYear();
+      const mo = String(d.getMonth() + 1).padStart(2, "0");
+      const da = String(d.getDate()).padStart(2, "0");
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      return y + "-" + mo + "-" + da + " " + hh + ":" + mm;
+    } catch (_e) {
+      return "";
+    }
+  }
+
+  function formatSizeMb(bytes) {
+    const b = Number(bytes) || 0;
+    if (b <= 0) return "";
+    return (b / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  function createSvgIcon(kind) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    if (kind === "eye") {
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", "M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z");
+      const c = document.createElementNS(ns, "circle");
+      c.setAttribute("cx", "12");
+      c.setAttribute("cy", "12");
+      c.setAttribute("r", "3");
+      svg.appendChild(p);
+      svg.appendChild(c);
+    } else if (kind === "share") {
+      const nodes = [
+        [18, 5],
+        [6, 12],
+        [18, 19],
+      ];
+      nodes.forEach(([cx, cy]) => {
+        const c = document.createElementNS(ns, "circle");
+        c.setAttribute("cx", String(cx));
+        c.setAttribute("cy", String(cy));
+        c.setAttribute("r", "3");
+        svg.appendChild(c);
+      });
+      const lines = [
+        [8.59, 13.51, 15.42, 17.49],
+        [15.41, 6.51, 8.59, 10.49],
+      ];
+      lines.forEach(([x1, y1, x2, y2]) => {
+        const l = document.createElementNS(ns, "line");
+        l.setAttribute("x1", String(x1));
+        l.setAttribute("y1", String(y1));
+        l.setAttribute("x2", String(x2));
+        l.setAttribute("y2", String(y2));
+        svg.appendChild(l);
+      });
+    }
+    return svg;
+  }
+
+  function updateReplaysButtonCount(count) {
+    if (!el.replaysBtn) return;
+    const n = Number(count) || 0;
+    el.replaysBtn.textContent = n > 0 ? "\u25B6 Replays (" + n + ")" : "\u25B6 Replays";
+  }
+
+  function renderReplaysList(replays) {
+    if (!el.replaysList) return;
+    el.replaysList.innerHTML = "";
+    const items = Array.isArray(replays) ? replays : [];
+    updateReplaysButtonCount(items.length);
+    if (items.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "replays-empty";
+      const enabled = el.saveReplaysCheckbox ? el.saveReplaysCheckbox.checked : true;
+      empty.textContent = enabled
+        ? "No saved replays yet. Finished matches will be saved automatically."
+        : "Replay saving is turned off.";
+      el.replaysList.appendChild(empty);
+      return;
+    }
+    items.forEach((r) => {
+      const row = document.createElement("div");
+      row.className = "replay-item";
+
+      const info = document.createElement("div");
+      info.className = "replay-info";
+
+      const matchup = document.createElement("div");
+      matchup.className = "replay-matchup";
+
+      const res = String(r.result || "").toUpperCase();
+      if (res) {
+        const resBadge = document.createElement("span");
+        resBadge.className =
+          "badge " +
+          (res === "WIN" ? "replay-badge-win" : res === "LOSS" ? "replay-badge-loss" : "replay-badge-tie");
+        resBadge.textContent = res;
+        matchup.appendChild(resBadge);
+      }
+
+      if (r.imported) {
+        const impBadge = document.createElement("span");
+        impBadge.className = "badge replay-badge-imp";
+        impBadge.textContent = "IMP";
+        matchup.appendChild(impBadge);
+      }
+
+      const blue = String(r.teamBlue || "").trim();
+      const red = String(r.teamRed || "").trim();
+      if (blue && red) {
+        const bSpan = document.createElement("span");
+        bSpan.className = "replay-blue";
+        bSpan.textContent = blue;
+        const vsSpan = document.createElement("span");
+        vsSpan.className = "replay-vs";
+        vsSpan.textContent = "vs";
+        const rSpan = document.createElement("span");
+        rSpan.className = "replay-red";
+        rSpan.textContent = red;
+        matchup.appendChild(bSpan);
+        matchup.appendChild(vsSpan);
+        matchup.appendChild(rSpan);
+      } else {
+        const titleSpan = document.createElement("span");
+        titleSpan.textContent = blue || r.fileName || "Match Replay";
+        matchup.appendChild(titleSpan);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "replay-meta";
+      const metaBits = [];
+      const dt = formatReplayDate(r.createdAt);
+      if (dt) metaBits.push(dt);
+      if (r.mode) metaBits.push(r.mode);
+      if (r.game) metaBits.push(r.game);
+      if (typeof r.durationSec === "number") metaBits.push(formatDuration(r.durationSec));
+      const sz = formatSizeMb(r.sizeBytes);
+      if (sz) metaBits.push(sz);
+      meta.textContent = metaBits.join(" · ");
+
+      info.appendChild(matchup);
+      info.appendChild(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "replay-actions";
+
+      const pinBtn = document.createElement("button");
+      pinBtn.type = "button";
+      const isPinned = Boolean(r.pinned);
+      pinBtn.className = "btn btn-ghost btn-sm btn-icon btn-pin" + (isPinned ? " pinned" : "");
+      pinBtn.title = isPinned ? "Unpin (allow auto-delete)" : "Pin (keep forever)";
+      pinBtn.setAttribute("aria-label", pinBtn.title);
+      pinBtn.textContent = isPinned ? "\u2605" : "\u2606";
+      pinBtn.addEventListener("click", async () => {
+        const out = await Host.call("togglePinReplay", { fileName: r.fileName });
+        if (out && Array.isArray(out.replays)) {
+          renderReplaysList(out.replays);
+        } else {
+          refreshReplays();
+        }
+      });
+
+      const watchBtn = document.createElement("button");
+      watchBtn.type = "button";
+      watchBtn.className = "btn btn-primary btn-sm btn-icon";
+      watchBtn.title = "Watch replay";
+      watchBtn.setAttribute("aria-label", "Watch replay");
+      watchBtn.appendChild(createSvgIcon("eye"));
+      watchBtn.addEventListener("click", () => {
+        Host.call("watchReplay", { fileName: r.fileName });
+      });
+
+      actions.appendChild(pinBtn);
+      if (state.platform === "android") {
+        const shareBtn = document.createElement("button");
+        shareBtn.type = "button";
+        shareBtn.className = "btn btn-ghost btn-sm btn-icon";
+        shareBtn.title = "Share replay";
+        shareBtn.setAttribute("aria-label", "Share replay");
+        shareBtn.appendChild(createSvgIcon("share"));
+        shareBtn.addEventListener("click", () => {
+          Host.call("shareReplay", { fileName: r.fileName });
+        });
+        actions.appendChild(shareBtn);
+      }
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-ghost btn-sm btn-icon";
+      delBtn.title = "Delete replay";
+      delBtn.setAttribute("aria-label", "Delete replay");
+      delBtn.textContent = "\u00d7";
+      delBtn.addEventListener("click", async () => {
+        const out = await Host.call("deleteReplay", { fileName: r.fileName });
+        if (out && Array.isArray(out.replays)) {
+          renderReplaysList(out.replays);
+        } else {
+          refreshReplays();
+        }
+      });
+
+      actions.appendChild(watchBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(info);
+      row.appendChild(actions);
+      el.replaysList.appendChild(row);
+    });
+  }
+
+  async function refreshReplays() {
+    const res = await Host.call("listReplays");
+    renderReplaysList(res && Array.isArray(res.replays) ? res.replays : []);
+  }
+
+  function openReplaysModal() {
+    if (!el.replaysModalBackdrop) return;
+    el.replaysModalBackdrop.classList.remove("hidden");
+    refreshReplays();
+  }
+
+  function closeReplaysModal() {
+    if (!el.replaysModalBackdrop) return;
+    el.replaysModalBackdrop.classList.add("hidden");
   }
 
   function setStatus(text, dotState) {
@@ -887,6 +1149,10 @@
       case "update":
         handleUpdateEvent(data);
         break;
+
+      case "replays_updated":
+        refreshReplays();
+        break;
     }
   };
 
@@ -981,6 +1247,47 @@
     });
   }
 
+  if (el.replaysBtn) {
+    el.replaysBtn.addEventListener("click", openReplaysModal);
+  }
+  if (el.replaysCloseBtn) {
+    el.replaysCloseBtn.addEventListener("click", closeReplaysModal);
+  }
+  if (el.replaysCloseX) {
+    el.replaysCloseX.addEventListener("click", closeReplaysModal);
+  }
+  if (el.replaysRefreshBtn) {
+    el.replaysRefreshBtn.addEventListener("click", refreshReplays);
+  }
+  if (el.replaysImportBtn) {
+    el.replaysImportBtn.addEventListener("click", async () => {
+      const out = await Host.call("importReplay");
+      if (out && Array.isArray(out.replays)) {
+        renderReplaysList(out.replays);
+      }
+    });
+  }
+  if (el.replaysFolderBtn) {
+    el.replaysFolderBtn.addEventListener("click", () => Host.call("openReplaysFolder"));
+  }
+  if (el.saveReplaysCheckbox) {
+    el.saveReplaysCheckbox.addEventListener("change", () => {
+      if (el.maxReplaysInput) el.maxReplaysInput.disabled = !el.saveReplaysCheckbox.checked;
+      savePrefs();
+      if (el.replaysModalBackdrop && !el.replaysModalBackdrop.classList.contains("hidden")) {
+        refreshReplays();
+      }
+    });
+  }
+  if (el.maxReplaysInput) {
+    el.maxReplaysInput.addEventListener("change", savePrefs);
+  }
+  if (el.replaysModalBackdrop) {
+    el.replaysModalBackdrop.addEventListener("click", (ev) => {
+      if (ev.target === el.replaysModalBackdrop) closeReplaysModal();
+    });
+  }
+
   el.modalOkBtn.addEventListener("click", closeModal);
   el.modalBackdrop.addEventListener("click", (ev) => {
     if (ev.target === el.modalBackdrop) closeModal();
@@ -989,6 +1296,9 @@
     if (!el.modalBackdrop.classList.contains("hidden") && (ev.key === "Escape" || ev.key === "Enter")) {
       ev.preventDefault();
       closeModal();
+    } else if (el.replaysModalBackdrop && !el.replaysModalBackdrop.classList.contains("hidden") && ev.key === "Escape") {
+      ev.preventDefault();
+      closeReplaysModal();
     }
   });
   window.addEventListener("dragover", (ev) => ev.preventDefault());
@@ -1026,9 +1336,19 @@
 
       if (saved.name) el.nameInput.value = saved.name;
       if (saved.ip) el.ipInput.value = saved.ip;
+      if (el.saveReplaysCheckbox) {
+        el.saveReplaysCheckbox.checked = saved.saveReplays !== false;
+        if (el.maxReplaysInput) el.maxReplaysInput.disabled = !el.saveReplaysCheckbox.checked;
+      }
+      if (el.maxReplaysInput) {
+        const m = parseInt(saved.maxReplays, 10);
+        el.maxReplaysInput.value = String(!Number.isNaN(m) ? Math.max(1, Math.min(100, m)) : 20);
+      }
 
       if (state.platform === "android") {
         el.pickFolderBtn.classList.remove("hidden");
+      } else if (state.platform === "windows" && el.replaysFolderBtn) {
+        el.replaysFolderBtn.classList.remove("hidden");
       }
 
       if (!state.serverConfigured) {
@@ -1041,6 +1361,7 @@
     updateRoomModeUI();
     await refreshRomPreview();
     renderRooms();
+    refreshReplays();
     Host.call("checkForUpdates", { forceShow: false });
   }
 

@@ -312,6 +312,10 @@ CONFIG_XML = os.path.join(PLAY_DATA_DIR, "config.xml")
 LOBBY_PREFS_FILE = os.path.join(PLAY_DATA_DIR, "gsd_lobby_prefs.json")
 ARCADE_SAVES_DIR = os.path.join(PLAY_DATA_DIR, "arcadesaves")
 ARCADE_ROMS_DIR = os.path.join(PLAY_DATA_DIR, "arcaderoms")
+REPLAYS_DIR = os.path.join(PLAY_DATA_DIR, "replays")
+DEFAULT_SAVE_REPLAYS = True
+DEFAULT_MAX_REPLAYS = 20
+REPLAY_MAGIC = b"GSDREP01"
 SUPPORTED_GAMES = ("gundzaft2", "gundzaft2p", "gundzaft2pf")
 HASHED_GAMES = frozenset(("gundzaft2p", "gundzaft2pf"))
 DEFAULT_GAME = "gundzaft2"
@@ -926,6 +930,11 @@ def update_config_xml(
     ctrl_port: int = 0,
     ctrl_token: str = "",
     player_names: str = "",
+    replay_save: bool = False,
+    replay_max: int = DEFAULT_MAX_REPLAYS,
+    replay_game: str = "",
+    replay_rom_hash: str = "",
+    replay_play_path: str = "",
 ):
     if os.path.exists(CONFIG_XML):
         tree = ET.parse(CONFIG_XML)
@@ -936,6 +945,7 @@ def update_config_xml(
         tree = ET.ElementTree(root)
 
     safe_delay = max(0, min(24, int(lockstep_delay))) if isinstance(lockstep_delay, int) and not isinstance(lockstep_delay, bool) else 0
+    safe_replay_max = max(1, min(100, int(replay_max))) if isinstance(replay_max, int) and not isinstance(replay_max, bool) else DEFAULT_MAX_REPLAYS
     set_preference(root, "ps2.arcade.ethernet.target", "string", targets)
     set_preference(root, "ps2.arcade.ethernet.standby", "boolean", "true" if standby else "false")
     set_preference(root, "ps2.arcade.lobby.ctrlport", "integer", str(max(0, min(65535, int(ctrl_port or 0)))))
@@ -947,6 +957,11 @@ def update_config_xml(
         set_preference(root, "ps2.arcade.rollback.frames", "integer", str(safe_rb))
     if delay_steps is not None:
         set_preference(root, "ps2.arcade.lockstep.steps", "string", delay_steps)
+    set_preference(root, "ps2.arcade.replay.save", "boolean", "true" if replay_save else "false")
+    set_preference(root, "ps2.arcade.replay.max", "integer", str(safe_replay_max))
+    set_preference(root, "ps2.arcade.replay.game", "string", str(replay_game or ""))
+    set_preference(root, "ps2.arcade.replay.romhash", "string", str(replay_rom_hash or ""))
+    set_preference(root, "ps2.arcade.replay.playpath", "string", str(replay_play_path or ""))
     set_preference(root, "ui.pausewhenfocuslost", "boolean", "false")
 
     ET.indent(tree, space="\t")
@@ -967,6 +982,7 @@ def launch_play(
     ctrl_port: int = 0,
     ctrl_token: str = "",
     player_names: str = "",
+    rom_hash: str = "",
 ):
     validate_game_id(game_id)
     if targets:
@@ -982,6 +998,9 @@ def launch_play(
     if room_size is None:
         room_size = len(targets.split(",")) + 1 if targets else 4
     copy_backupram(slot, room_size, game_id, damage_level=damage_level, timer=timer)
+    prefs = load_saved_prefs()
+    save_replays = bool(prefs.get("saveReplays", DEFAULT_SAVE_REPLAYS))
+    max_replays = max(1, min(100, int(prefs.get("maxReplays", DEFAULT_MAX_REPLAYS))))
     update_config_xml(
         targets,
         lockstep_delay=lockstep_delay,
@@ -991,6 +1010,11 @@ def launch_play(
         ctrl_port=ctrl_port,
         ctrl_token=ctrl_token,
         player_names=player_names,
+        replay_save=save_replays,
+        replay_max=max_replays,
+        replay_game=game_id,
+        replay_rom_hash=rom_hash or "",
+        replay_play_path="",
     )
     return subprocess.Popen(
         [PLAY_EXE, "--arcade", game_id],
@@ -998,15 +1022,69 @@ def launch_play(
     )
 
 
+def resolve_replay_path(file_name: str) -> str:
+    name = str(file_name or "").strip()
+    if not name or "/" in name or "\\" in name or ".." in name or not name.endswith(".gsdrep"):
+        raise ValueError("Invalid replay filename.")
+    replays_real = os.path.realpath(REPLAYS_DIR)
+    target = os.path.realpath(os.path.join(replays_real, name))
+    if os.path.dirname(target) != replays_real or not os.path.isfile(target):
+        raise FileNotFoundError("Replay file not found.")
+    return target
+
+
+def read_replay_metadata(file_path: str) -> dict | None:
+    try:
+        size_bytes = os.path.getsize(file_path)
+        with open(file_path, "rb") as f:
+            header = f.read(12)
+            if len(header) < 12 or header[:8] != REPLAY_MAGIC:
+                return None
+            meta_len = struct.unpack("<I", header[8:12])[0]
+            if meta_len == 0 or meta_len > 65536:
+                return None
+            raw_meta = f.read(meta_len)
+            if len(raw_meta) != meta_len:
+                return None
+        meta = json.loads(raw_meta.decode("utf-8"))
+        if not isinstance(meta, dict):
+            return None
+        base = os.path.basename(file_path)
+        meta["fileName"] = base
+        meta["sizeBytes"] = size_bytes
+        meta["pinned"] = base.startswith("saved_")
+        meta["imported"] = base.startswith("imp_") or base.startswith("saved_imp_")
+        return meta
+    except Exception:
+        return None
+
+
+def list_replays() -> list[dict]:
+    if not os.path.isdir(REPLAYS_DIR):
+        return []
+    items = []
+    try:
+        names = [n for n in os.listdir(REPLAYS_DIR) if n.endswith(".gsdrep")]
+    except OSError:
+        return []
+    for n in names:
+        meta = read_replay_metadata(os.path.join(REPLAYS_DIR, n))
+        if meta is not None:
+            items.append(meta)
+    items.sort(key=lambda r: (not bool(r.get("pinned")), -(int(r.get("createdAt") or 0)), str(r.get("fileName") or "")))
+    return items
+
+
 class PlayQueueController:
     """Manages a live Play.exe instance for Arcade Queue pre-boot standby & instant hotswap."""
 
-    def __init__(self, on_client_state, on_match_result, on_status, on_error, on_snap_ready=None):
+    def __init__(self, on_client_state, on_match_result, on_status, on_error, on_snap_ready=None, on_replay_saved=None):
         self._on_client_state = on_client_state
         self._on_match_result = on_match_result
         self._on_status = on_status
         self._on_error = on_error
         self._on_snap_ready = on_snap_ready
+        self._on_replay_saved = on_replay_saved
         self._lock = threading.Lock()
         self._stop_evt = threading.Event()
         self._sock: socket.socket | None = None
@@ -1070,6 +1148,7 @@ class PlayQueueController:
             standby=standby,
             ctrl_port=self._port,
             ctrl_token=self._token,
+            rom_hash=assign.get("rom_hash") or "",
         )
         with self._lock:
             self._proc = proc
@@ -1316,6 +1395,9 @@ class PlayQueueController:
             res = kv.get("result")
             if res in ("WIN", "LOSS"):
                 self._on_match_result(res, sid)
+        elif kind == "REPLAY_SAVED":
+            if self._on_replay_saved:
+                self._on_replay_saved()
         elif kind in ("STANDBY_RELOAD_NEEDED", "ACTIVATE_RELOAD_NEEDED"):
             threading.Thread(target=self._relaunch_current, daemon=True).start()
 
@@ -1342,24 +1424,38 @@ class PlayQueueController:
 
 
 def load_saved_prefs() -> dict:
+    data = {}
     try:
         if os.path.isfile(LOBBY_PREFS_FILE):
             with open(LOBBY_PREFS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
+                loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    data = loaded
     except Exception:
         pass
-    return {}
+    data.setdefault("saveReplays", DEFAULT_SAVE_REPLAYS)
+    try:
+        data["maxReplays"] = max(1, min(100, int(data.get("maxReplays", DEFAULT_MAX_REPLAYS))))
+    except Exception:
+        data["maxReplays"] = DEFAULT_MAX_REPLAYS
+    return data
 
 
 def save_saved_prefs(prefs: dict):
     try:
         os.makedirs(PLAY_DATA_DIR, exist_ok=True)
+        existing = load_saved_prefs()
+        raw_max = prefs.get("maxReplays", existing.get("maxReplays", DEFAULT_MAX_REPLAYS))
+        try:
+            max_replays = max(1, min(100, int(raw_max)))
+        except Exception:
+            max_replays = DEFAULT_MAX_REPLAYS
         cleaned = {
-            "name": str(prefs.get("name") or "Player").strip() or "Player",
-            "ip": str(prefs.get("ip") or "").strip(),
-            "game": str(prefs.get("game") or DEFAULT_GAME),
+            "name": str(prefs.get("name", existing.get("name", "Player")) or "Player").strip() or "Player",
+            "ip": str(prefs.get("ip", existing.get("ip", "")) or "").strip(),
+            "game": str(prefs.get("game", existing.get("game", DEFAULT_GAME)) or DEFAULT_GAME),
+            "saveReplays": bool(prefs.get("saveReplays", existing.get("saveReplays", DEFAULT_SAVE_REPLAYS))),
+            "maxReplays": max_replays,
         }
         with open(LOBBY_PREFS_FILE, "w", encoding="utf-8") as f:
             json.dump(cleaned, f, indent=2)
@@ -1387,6 +1483,7 @@ class LobbyBridge:
             lambda text: self._emit_ui("status", {"text": text}),
             lambda err: self._show_dialog("Queue Launch Failed", err, is_error=True),
             on_snap_ready=self._on_queue_snap_ready,
+            on_replay_saved=lambda: self._emit_ui("replays_updated", {}),
         )
         self._queue_snap_upload_path: str | None = None
         self._queue_snap_socket_id: str | None = None
@@ -1805,6 +1902,7 @@ class LobbyBridge:
                 "lockstep_delay": lockstep_delay,
                 "rollback_frames": rollback_frames,
                 "delay_steps": delay_steps,
+                "rom_hash": expected_rom_hash or self._rom_hash or "",
                 "relaunch": bool(data.get("relaunch", False)),
             })
         except Exception as e:
@@ -1891,6 +1989,7 @@ class LobbyBridge:
                 rollback_frames=rollback_frames,
                 delay_steps=delay_steps,
                 player_names=player_names,
+                rom_hash=expected_rom_hash or self._rom_hash or "",
             )
         except Exception as e:
             self._show_dialog("Launch Failed", str(e), is_error=True)
@@ -2141,6 +2240,145 @@ class LobbyBridge:
             webbrowser.open(url)
             return {"ok": True}
         return {"ok": False}
+
+    def listReplays(self):
+        return {"ok": True, "replays": list_replays()}
+
+    def watchReplay(self, payload):
+        file_name = str((payload or {}).get("fileName") or "").strip()
+        try:
+            if not os.path.isfile(PLAY_EXE):
+                raise FileNotFoundError(f"Play.exe was not found in:\n{APP_DIR}")
+            replay_path = resolve_replay_path(file_name)
+            meta = read_replay_metadata(replay_path)
+            if not meta:
+                raise ValueError("Replay file is corrupted or unsupported.")
+            game_id = str(meta.get("game") or DEFAULT_GAME)
+            validate_game_id(game_id)
+            missing_roms = get_missing_rom_files(game_id)
+            if missing_roms:
+                missing_list = "\n".join(f"- {f}" for f in missing_roms)
+                raise FileNotFoundError(
+                    f"Missing required files for {game_id} in:\n{ARCADE_ROMS_DIR}\n\n{missing_list}"
+                )
+            expected_hash = str(meta.get("romHash") or "").strip()
+            if uses_rom_hash(game_id) and expected_hash:
+                actual_hash = compute_rom_hash(game_id)
+                if actual_hash != expected_hash:
+                    raise ValueError(
+                        f"ROM mismatch for this replay (recorded with {expected_hash}, yours is {actual_hash})."
+                    )
+            update_config_xml(
+                "",
+                lockstep_delay=0,
+                rollback_frames=0,
+                standby=True,
+                ctrl_port=0,
+                ctrl_token="",
+                player_names="",
+                replay_save=False,
+                replay_game=game_id,
+                replay_rom_hash=expected_hash,
+                replay_play_path=replay_path,
+            )
+            subprocess.Popen([PLAY_EXE, "--arcade", game_id], cwd=APP_DIR)
+            self._emit_ui("status", {"text": f"Playing replay ({game_id})..."})
+            return {"ok": True}
+        except Exception as e:
+            self._show_dialog("Replay Failed", str(e), is_error=True)
+            return {"ok": False}
+
+    def deleteReplay(self, payload):
+        file_name = str((payload or {}).get("fileName") or "").strip()
+        try:
+            replay_path = resolve_replay_path(file_name)
+            os.remove(replay_path)
+            return {"ok": True, "replays": list_replays()}
+        except Exception as e:
+            self._show_dialog("Delete Failed", str(e), is_error=True)
+            return {"ok": False, "replays": list_replays()}
+
+    def togglePinReplay(self, payload):
+        file_name = str((payload or {}).get("fileName") or "").strip()
+        try:
+            src = resolve_replay_path(file_name)
+            base = os.path.basename(src)
+            target_name = base[6:] if base.startswith("saved_") else ("saved_" + base)
+            if not target_name.endswith(".gsdrep") or len(target_name) <= 7:
+                raise ValueError("Invalid target filename.")
+            dst = os.path.join(REPLAYS_DIR, target_name)
+            if os.path.exists(dst) and os.path.realpath(dst) != os.path.realpath(src):
+                stem = target_name[:-7]
+                for i in range(1, 100):
+                    cand = os.path.join(REPLAYS_DIR, f"{stem}_{i}.gsdrep")
+                    if not os.path.exists(cand):
+                        dst = cand
+                        break
+            os.replace(src, dst)
+            return {"ok": True, "replays": list_replays()}
+        except Exception as e:
+            self._show_dialog("Pin Failed", str(e), is_error=True)
+            return {"ok": False, "replays": list_replays()}
+
+    def importReplay(self):
+        tmp_path = None
+        try:
+            if self._window is None:
+                return {"ok": False, "replays": list_replays()}
+            open_mode = getattr(getattr(webview, "FileDialog", None), "OPEN", None)
+            if open_mode is None:
+                open_mode = getattr(webview, "OPEN_DIALOG", 10)
+            chosen = self._window.create_file_dialog(
+                open_mode,
+                allow_multiple=False,
+                file_types=("GSD Replays (*.gsdrep)", "All files (*.*)"),
+            )
+            if not chosen:
+                return {"ok": False, "replays": list_replays()}
+            src_path = chosen[0] if isinstance(chosen, (list, tuple)) else str(chosen)
+            if not src_path or not os.path.isfile(src_path):
+                raise FileNotFoundError("Selected replay file not found.")
+            size_bytes = os.path.getsize(src_path)
+            if size_bytes > 64 * 1024 * 1024:
+                raise ValueError("File exceeds maximum replay size (64 MB).")
+            meta = read_replay_metadata(src_path)
+            if not meta:
+                raise ValueError("Selected file is not a valid GSD replay (.gsdrep).")
+            os.makedirs(REPLAYS_DIR, exist_ok=True)
+            base = os.path.basename(src_path)
+            stem = base[:-7] if base.endswith(".gsdrep") else base
+            stem = re.sub(r"[^A-Za-z0-9_-]", "", stem)[:64] or "replay"
+            if stem.startswith("saved_"):
+                stem = stem[6:]
+            if not stem.startswith("imp_"):
+                stem = "imp_" + stem
+            dst = os.path.join(REPLAYS_DIR, stem + ".gsdrep")
+            for i in range(1, 100):
+                if not os.path.exists(dst):
+                    break
+                dst = os.path.join(REPLAYS_DIR, f"{stem}_{i}.gsdrep")
+            tmp_path = dst + ".tmp"
+            shutil.copyfile(src_path, tmp_path)
+            os.replace(tmp_path, dst)
+            tmp_path = None
+            self._emit_ui("status", {"text": f"Imported replay: {os.path.basename(dst)}"})
+            return {"ok": True, "replays": list_replays()}
+        except Exception as e:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            self._show_dialog("Import Failed", str(e), is_error=True)
+            return {"ok": False, "replays": list_replays()}
+
+    def openReplaysFolder(self):
+        try:
+            os.makedirs(REPLAYS_DIR, exist_ok=True)
+            os.startfile(REPLAYS_DIR)
+            return {"ok": True}
+        except Exception:
+            return {"ok": False}
 
     def checkForUpdates(self, payload=None):
         force_show = bool((payload or {}).get("forceShow", False))
