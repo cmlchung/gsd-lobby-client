@@ -1,8 +1,21 @@
 # GSD Lobby
 
-Matchmaking lobby client for **Mobile Suit Gundam SEED Destiny: Rengou vs. Z.A.F.T. II** (`gundzaft2`) on the **Play!** emulator, available for **Windows** and **Android** with **cross-play**, **Arcade Queue rooms (up to 8 players)**, and **live Shadow Spectating**.
+Online netplay lobby for **Mobile Suit Gundam SEED Destiny: Federation vs. Z.A.F.T. II** (*Rengou vs. Z.A.F.T. II* / 機動戦士ガンダムSEED DESTINY 連合vs.Z.A.F.T.II / 連ザ2, `gundzaft2`) on the **Play!** emulator, with **Windows ↔ Android cross-play**, **zero-VPN Relay**, **8-player Arcade Queue rooms**, and **live Shadow Spectating**.
 
-GSD Lobby automatically configures each player's cabinet slot (`backupram`), applies network settings, and launches the game—plus **Play! GSD** includes native 16:9 widescreen support and an in-battle bottom-left **Teammate HUD** (HP, name, Awakening, and Boost gauges).
+<p align="center">
+  <img src="assets/gameplay-2v2.gif" alt="Gundam SEED Destiny Federation vs. Z.A.F.T. II 4-player 2v2 online netplay synced with live Shadow Spectating, POV switching, input display, 16:9 widescreen, and Teammate HUD" width="852" />
+  <br />
+  <sub>Live 2v2 online netplay — 4 active players (left) synced in real time with a 5th Shadow Spectator (right) showing live POV switching, real-time input display, 16:9 widescreen, and bottom-left Teammate HUD.</sub>
+</p>
+
+## Highlights
+
+- **Online 1v1 & 2v2 Netplay (PS2 / System 256):** Automatic cabinet slot (`backupram`) and network setup, with live ping display and disconnect notices.
+- **Windows ↔ Android Cross-Play:** Play together across PC and Android phones, tablets, or handhelds — includes an Android gamepad button mapper and auto-hiding virtual pad.
+- **Zero-Setup Relay + Direct P2P:** Play immediately through the built-in UDP relay with no VPN, ZeroTier, or port forwarding (works over mobile data and CGNAT), or use Direct P2P / LAN for minimum latency.
+- **Arcade Queue (up to 8 Players) & Live Shadow Spectating:** Winners stay on, losers rotate to the back of the line, and queued players watch live with POV camera switching (`Left`/`Right` or tap top overlay on Android) without adding lag to active players.
+- **Match Replays & Real-Time Input Display:** Optional `.gsdrep` match replay recording, sharing, and offline playback with `0.25×`–`2×` speed control, pause/restart, POV switching, and live directional + button press overlay.
+- **16:9 Widescreen, Teammate HUD & Auto-Updates:** Native 16:9 widescreen, built-in bottom-left **Teammate HUD** (partner HP, name, Awakening, and Boost gauges), automatic `backupram`/network setup, and in-app auto-updates.
 
 ---
 
@@ -27,7 +40,7 @@ GSD Lobby automatically configures each player's cabinet slot (`backupram`), app
 3. Open **Play! GSD**—it opens directly to the **Lobby** screen. Tap **Add Folder** and grant access to the folder containing your game files.
 4. *(Android 13+)* Allow **Notifications** when prompted in the Lobby. **Play! GSD** shows an ongoing notification with your current room status so Android keeps your lobby connection alive while switching apps.
 5. **Controls (Virtual Pad & Bluetooth/USB Controllers):**
-   Both the on-screen virtual pad (8-way D-pad + left stick) and Bluetooth/USB gamepads & arcade sticks (D-pad / HAT and left-stick modes) are supported out of the box. You can toggle the on-screen overlay under **☰ → Settings → Show Virtual Pad**.
+   Both the on-screen virtual pad (8-way D-pad + left stick, auto-hiding when a physical controller is used) and Bluetooth/USB gamepads & arcade sticks (D-pad / HAT and left-stick modes) are supported out of the box, with a built-in **Button Mapper** under **☰ → Settings** to customize bindings. You can also toggle the on-screen overlay under **☰ → Settings → Show Virtual Pad**.
 
    | Virtual Pad / PlayStation | Xbox / Standard Gamepad | In-Game Action |
    | :--- | :--- | :--- |
@@ -66,9 +79,11 @@ GSD Lobby automatically configures each player's cabinet slot (`backupram`), app
   - **Start Game:** Launch the session immediately—you can even start **solo** to play single-player Arcade while waiting for others to join (just like sitting at an arcade cabinet).
   - **Join Game:** Shown when a live session has an open cabinet seat. Clicking it syncs you straight into the active cabinet.
   - **Queue & Spectate:** Shown when all active seats are occupied. Clicking it puts you in the next-up queue and launches **Shadow Spectator** mode so you can watch the ongoing match live until it's your turn.
-  - **Spectator Camera Controls:** While spectating, press **Left** or **Right** (D-pad / Arrow keys / Stick) to cycle between active players' cameras.
+  - **Spectator Camera Controls:** While spectating, press **Left** or **Right** (D-pad / Arrow keys / Stick) — or tap the top overlay pill on Android — to cycle between active players' cameras.
 - **Standard rooms:**
   - Wait for the room to fill, then click **READY**. When all players are ready, the game launches automatically.
+- **Match Replays:**
+  - Open **Replays** from the Lobby screen to enable/disable automatic PvP replay saving (off by default), adjust how many recent replays to keep, star favorites, import/share `.gsdrep` files, or watch matches offline with **Left/Right** POV switching, **Up/Down** speed (`0.25×`–`2×`), **Btn 3** / **×** pause, and **Btn 1** / **□** restart.
 
 ---
 
