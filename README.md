@@ -179,6 +179,7 @@ Netplay requires identical emulator builds across all cabinets to prevent desync
 
 ## Troubleshooting
 
+- **Windows — `Play.exe` fails to launch or complains about missing `VCRUNTIME140.dll` / `MSVCP140.dll`**: Install or update to the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe).
 - **Windows — `Play.exe not found`**: Make sure you extracted the entire release zip and kept `GSDLobby.exe` in the same folder as `Play.exe`.
 - **Android — Missing ROM files**: Tap **Add Folder** on the Lobby screen (or side menu) and grant access to the folder containing `gundzaft2.zip` and `gundzaft2/gsd1dvd0.chd`.
 - **Android — Disconnected when switching apps**: Allow **Notifications** for **Play! GSD** so its background lobby service stays active, and set battery usage to **Unrestricted** if your device aggressively kills background apps.
