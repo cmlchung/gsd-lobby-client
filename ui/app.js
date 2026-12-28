@@ -77,6 +77,22 @@
     saveReplaysCheckbox: document.getElementById("save-replays-checkbox"),
     maxReplaysInput: document.getElementById("max-replays-input"),
     replaysList: document.getElementById("replays-list"),
+    texturesBtn: document.getElementById("textures-btn"),
+    texturesModalBackdrop: document.getElementById("textures-modal-backdrop"),
+    texturesFolderBtn: document.getElementById("textures-folder-btn"),
+    texturesRefreshBtn: document.getElementById("textures-refresh-btn"),
+    texturesCloseX: document.getElementById("textures-close-x"),
+    texturesCloseBtn: document.getElementById("textures-close-btn"),
+    hdTexturesCheckbox: document.getElementById("hd-textures-checkbox"),
+    texturesStatusBadge: document.getElementById("textures-status-badge"),
+    texturesInstalledVal: document.getElementById("textures-installed-val"),
+    texturesLatestVal: document.getElementById("textures-latest-val"),
+    texturesNotes: document.getElementById("textures-notes"),
+    texturesProgressBox: document.getElementById("textures-progress-box"),
+    texturesProgressText: document.getElementById("textures-progress-text"),
+    texturesProgress: document.getElementById("textures-progress"),
+    texturesDownloadBtn: document.getElementById("textures-download-btn"),
+    texturesUninstallBtn: document.getElementById("textures-uninstall-btn"),
   };
 
   // Platform Bridge Adapter (works identically on pywebview & Android WebView)
@@ -371,6 +387,198 @@
   function closeReplaysModal() {
     if (!el.replaysModalBackdrop) return;
     el.replaysModalBackdrop.classList.add("hidden");
+  }
+
+  let texturePackState = {
+    installedVersion: "",
+    fileCount: 0,
+    totalBytes: 0,
+    enabled: false,
+    busy: false,
+    latest: null,
+    checked: false,
+    checkError: "",
+  };
+
+  function compareSemverStr(a, b) {
+    const parse = (s) => {
+      const m = String(s || "").trim().replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)/);
+      return m ? [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)] : null;
+    };
+    const pa = parse(a);
+    const pb = parse(b);
+    if (!pa || !pb) return 0;
+    for (let i = 0; i < 3; i++) {
+      if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+    }
+    return 0;
+  }
+
+  function renderTexturePackUI() {
+    const st = texturePackState;
+    const hasFiles = st.fileCount > 0;
+    const latestVer = st.latest && st.latest.version ? st.latest.version : "";
+    const hasUpdate = Boolean(
+      latestVer &&
+      (!hasFiles || (st.installedVersion && compareSemverStr(latestVer, st.installedVersion) > 0))
+    );
+
+    if (el.texturesBtn) {
+      el.texturesBtn.classList.toggle("has-update", Boolean(hasFiles && hasUpdate));
+      el.texturesBtn.textContent = hasFiles && hasUpdate ? "HD Pack \u2191" : "HD Pack";
+    }
+    if (el.hdTexturesCheckbox) {
+      el.hdTexturesCheckbox.checked = Boolean(st.enabled);
+      el.hdTexturesCheckbox.disabled = st.busy;
+    }
+    if (el.texturesStatusBadge) {
+      el.texturesStatusBadge.classList.remove("badge-muted", "badge-ok", "badge-warn");
+      if (hasFiles && hasUpdate) {
+        el.texturesStatusBadge.classList.add("badge-warn");
+        el.texturesStatusBadge.textContent = "Update v" + latestVer;
+      } else if (hasFiles) {
+        el.texturesStatusBadge.classList.add("badge-ok");
+        el.texturesStatusBadge.textContent = st.installedVersion ? "v" + st.installedVersion : "Installed";
+      } else {
+        el.texturesStatusBadge.classList.add("badge-muted");
+        el.texturesStatusBadge.textContent = "Not installed";
+      }
+    }
+    if (el.texturesInstalledVal) {
+      if (hasFiles) {
+        const verLabel = st.installedVersion ? "v" + st.installedVersion + " \u00b7 " : "";
+        const szLabel = st.totalBytes > 0 ? " (" + formatSizeMb(st.totalBytes) + ")" : "";
+        el.texturesInstalledVal.textContent = verLabel + st.fileCount + " files" + szLabel;
+      } else {
+        el.texturesInstalledVal.textContent = "Not installed";
+      }
+    }
+    if (el.texturesLatestVal) {
+      if (st.latest && latestVer) {
+        const sz = st.latest.size > 0 ? " (" + formatSizeMb(st.latest.size) + ")" : "";
+        el.texturesLatestVal.textContent = "v" + latestVer + sz;
+      } else if (st.checkError) {
+        el.texturesLatestVal.textContent = st.checkError;
+      } else if (st.checked) {
+        el.texturesLatestVal.textContent = "No release published yet";
+      } else {
+        el.texturesLatestVal.textContent = "Checking GitHub...";
+      }
+    }
+    if (el.texturesNotes) {
+      const notes = st.latest && st.latest.notes ? String(st.latest.notes).trim() : "";
+      if (notes) {
+        el.texturesNotes.textContent = notes;
+        el.texturesNotes.classList.remove("hidden");
+      } else {
+        el.texturesNotes.textContent = "";
+        el.texturesNotes.classList.add("hidden");
+      }
+    }
+    if (el.texturesDownloadBtn) {
+      el.texturesDownloadBtn.disabled = st.busy || !st.latest || !latestVer;
+      if (st.busy) {
+        el.texturesDownloadBtn.textContent = "Working...";
+      } else if (!hasFiles) {
+        el.texturesDownloadBtn.textContent = "Download";
+      } else if (hasUpdate) {
+        el.texturesDownloadBtn.textContent = "Update to v" + latestVer;
+      } else {
+        el.texturesDownloadBtn.textContent = "Reinstall";
+      }
+    }
+    if (el.texturesUninstallBtn) {
+      el.texturesUninstallBtn.classList.toggle("hidden", !hasFiles);
+      el.texturesUninstallBtn.disabled = st.busy;
+    }
+    if (el.texturesRefreshBtn) {
+      el.texturesRefreshBtn.disabled = st.busy;
+    }
+  }
+
+  async function refreshTexturePackStatus(alsoCheckRemote) {
+    const res = await Host.call("getTexturePackStatus");
+    if (res && res.ok) {
+      texturePackState.installedVersion = res.installedVersion || "";
+      texturePackState.fileCount = Number(res.fileCount) || 0;
+      texturePackState.totalBytes = Number(res.totalBytes) || 0;
+      texturePackState.enabled = Boolean(res.enabled);
+      texturePackState.busy = Boolean(res.busy);
+      if (res.latest) {
+        texturePackState.latest = res.latest;
+        texturePackState.checked = true;
+      }
+    }
+    renderTexturePackUI();
+    if (alsoCheckRemote) {
+      texturePackState.checked = false;
+      texturePackState.checkError = "";
+      renderTexturePackUI();
+      Host.call("checkTexturePackUpdate");
+    }
+  }
+
+  function openTexturesModal() {
+    if (!el.texturesModalBackdrop) return;
+    el.texturesModalBackdrop.classList.remove("hidden");
+    if (!texturePackState.busy && el.texturesProgressBox) {
+      el.texturesProgressBox.classList.add("hidden");
+      el.texturesProgressBox.classList.remove("textures-error");
+    }
+    refreshTexturePackStatus(!texturePackState.latest);
+  }
+
+  function closeTexturesModal() {
+    if (!el.texturesModalBackdrop || texturePackState.busy) return;
+    el.texturesModalBackdrop.classList.add("hidden");
+  }
+
+  function handleTexturePackEvent(data) {
+    const status = data.status;
+    if (status === "checked") {
+      texturePackState.checked = true;
+      texturePackState.latest = data.latest || null;
+      texturePackState.checkError = data.error || "";
+      renderTexturePackUI();
+    } else if (status === "downloading" || status === "installing") {
+      texturePackState.busy = true;
+      if (el.texturesProgressBox) {
+        el.texturesProgressBox.classList.remove("hidden", "textures-error");
+      }
+      if (el.texturesProgressText) {
+        el.texturesProgressText.textContent = data.message || (status === "downloading" ? "Downloading..." : "Installing...");
+      }
+      if (el.texturesProgress) {
+        el.texturesProgress.classList.remove("hidden");
+        el.texturesProgress.value = typeof data.percent === "number" ? Math.max(0, Math.min(100, data.percent)) : 0;
+      }
+      renderTexturePackUI();
+    } else if (status === "installed") {
+      texturePackState.busy = false;
+      if (el.texturesProgressBox) {
+        el.texturesProgressBox.classList.remove("hidden", "textures-error");
+      }
+      if (el.texturesProgressText) {
+        el.texturesProgressText.textContent = data.message || "HD Texture Pack installed!";
+      }
+      if (el.texturesProgress) {
+        el.texturesProgress.value = 100;
+      }
+      refreshTexturePackStatus(false);
+    } else if (status === "error") {
+      texturePackState.busy = false;
+      if (el.texturesProgressBox) {
+        el.texturesProgressBox.classList.remove("hidden");
+        el.texturesProgressBox.classList.add("textures-error");
+      }
+      if (el.texturesProgressText) {
+        el.texturesProgressText.textContent = data.message || "Download failed.";
+      }
+      if (el.texturesProgress) {
+        el.texturesProgress.classList.add("hidden");
+      }
+      renderTexturePackUI();
+    }
   }
 
   function setStatus(text, dotState) {
@@ -1146,6 +1354,10 @@
       case "replays_updated":
         refreshReplays();
         break;
+
+      case "texture_pack":
+        handleTexturePackEvent(data);
+        break;
     }
   };
 
@@ -1281,6 +1493,53 @@
     });
   }
 
+  if (el.texturesBtn) {
+    el.texturesBtn.addEventListener("click", openTexturesModal);
+  }
+  if (el.texturesCloseBtn) {
+    el.texturesCloseBtn.addEventListener("click", closeTexturesModal);
+  }
+  if (el.texturesCloseX) {
+    el.texturesCloseX.addEventListener("click", closeTexturesModal);
+  }
+  if (el.texturesRefreshBtn) {
+    el.texturesRefreshBtn.addEventListener("click", () => refreshTexturePackStatus(true));
+  }
+  if (el.texturesFolderBtn) {
+    el.texturesFolderBtn.addEventListener("click", () => Host.call("openTexturesFolder"));
+  }
+  if (el.hdTexturesCheckbox) {
+    el.hdTexturesCheckbox.addEventListener("change", async () => {
+      const enabled = Boolean(el.hdTexturesCheckbox.checked);
+      const res = await Host.call("setHdTexturesEnabled", { enabled });
+      if (res && res.ok) {
+        texturePackState.enabled = Boolean(res.enabled);
+      }
+      renderTexturePackUI();
+    });
+  }
+  if (el.texturesDownloadBtn) {
+    el.texturesDownloadBtn.addEventListener("click", () => {
+      if (texturePackState.busy) return;
+      Host.call("downloadTexturePack");
+    });
+  }
+  if (el.texturesUninstallBtn) {
+    el.texturesUninstallBtn.addEventListener("click", async () => {
+      if (texturePackState.busy) return;
+      const res = await Host.call("removeTexturePack");
+      if (res && res.ok) {
+        if (el.texturesProgressBox) el.texturesProgressBox.classList.add("hidden");
+        refreshTexturePackStatus(false);
+      }
+    });
+  }
+  if (el.texturesModalBackdrop) {
+    el.texturesModalBackdrop.addEventListener("click", (ev) => {
+      if (ev.target === el.texturesModalBackdrop) closeTexturesModal();
+    });
+  }
+
   el.modalOkBtn.addEventListener("click", closeModal);
   el.modalBackdrop.addEventListener("click", (ev) => {
     if (ev.target === el.modalBackdrop) closeModal();
@@ -1292,6 +1551,9 @@
     } else if (el.replaysModalBackdrop && !el.replaysModalBackdrop.classList.contains("hidden") && ev.key === "Escape") {
       ev.preventDefault();
       closeReplaysModal();
+    } else if (el.texturesModalBackdrop && !el.texturesModalBackdrop.classList.contains("hidden") && ev.key === "Escape") {
+      ev.preventDefault();
+      closeTexturesModal();
     }
   });
   window.addEventListener("dragover", (ev) => ev.preventDefault());
@@ -1344,8 +1606,9 @@
         if (hintEl) {
           hintEl.innerHTML = "Controls: &#9664;/&#9654; POV &middot; &#9650;/&#9660; Speed (0.25x&ndash;2x) &middot; &times; Pause &middot; &#9633; Restart";
         }
-      } else if (state.platform === "windows" && el.replaysFolderBtn) {
-        el.replaysFolderBtn.classList.remove("hidden");
+      } else if (state.platform === "windows") {
+        if (el.replaysFolderBtn) el.replaysFolderBtn.classList.remove("hidden");
+        if (el.texturesFolderBtn) el.texturesFolderBtn.classList.remove("hidden");
       }
 
       if (!state.serverConfigured) {
@@ -1359,6 +1622,7 @@
     await refreshRomPreview();
     renderRooms();
     refreshReplays();
+    refreshTexturePackStatus(true);
     Host.call("checkForUpdates", { forceShow: false });
   }
 

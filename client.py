@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 from urllib.parse import urlencode, urlparse
+import urllib.error
 import urllib.request
 import webbrowser
 import xml.etree.ElementTree as ET
@@ -34,6 +35,11 @@ GITHUB_REPO = "cmlchung/gsd-lobby-client"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASE_DOWNLOAD_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
+HD_PACK_GITHUB_REPO = "cmlchung/gsd-hd-pack"
+HD_PACK_LATEST_RELEASE_API = f"https://api.github.com/repos/{HD_PACK_GITHUB_REPO}/releases/latest"
+HD_PACK_RELEASE_DOWNLOAD_PREFIX = f"https://github.com/{HD_PACK_GITHUB_REPO}/releases/download/"
+HD_PACK_RELEASES_URL = f"https://github.com/{HD_PACK_GITHUB_REPO}/releases"
+HD_PACK_MAX_BYTES = 1024 * 1024 * 1024  # 1 GiB safety cap
 ALLOWED_UPDATE_CDN_HOSTS = {"objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 UPDATE_MAX_BYTES = 150 * 1024 * 1024  # 150 MiB safety cap
 
@@ -148,6 +154,103 @@ def safe_extract_zip(zip_path: str, dest_dir: str) -> None:
             if target_path != dest_real and not target_path.startswith(dest_real + os.sep):
                 raise ValueError(f"Zip path traversal detected: {member_name}")
         zf.extractall(dest_real)
+
+
+def is_allowed_hd_pack_url(url: str) -> bool:
+    if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return False
+    parsed = urlparse(url)
+    if parsed.scheme != "https":
+        return False
+    host = (parsed.hostname or "").lower()
+    if host == "github.com":
+        return url.startswith(HD_PACK_RELEASE_DOWNLOAD_PREFIX)
+    return host in ALLOWED_UPDATE_CDN_HOSTS
+
+
+class _StrictHdPackRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_allowed_hd_pack_url(newurl):
+            raise RuntimeError("Blocked redirect to untrusted host during HD pack download.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_latest_hd_pack_release() -> dict | None:
+    req = urllib.request.Request(
+        HD_PACK_LATEST_RELEASE_API,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"GSDLobby/{APP_VERSION}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    if not isinstance(data, dict) or data.get("draft") or data.get("prerelease"):
+        return None
+    tag = str(data.get("tag_name") or "").strip()
+    version = re.sub(r"^v", "", tag, flags=re.I)
+    if parse_semver(version) is None:
+        return None
+    assets = data.get("assets") or []
+    pack_asset = None
+    for a in assets:
+        name = str(a.get("name") or "").lower()
+        if name.endswith(".zip"):
+            pack_asset = a
+            break
+    if not pack_asset:
+        return None
+    dl_url = str(pack_asset.get("browser_download_url") or "").strip()
+    if not dl_url.startswith(HD_PACK_RELEASE_DOWNLOAD_PREFIX):
+        return None
+    sha256_hex = parse_sha256_digest(pack_asset.get("digest"))
+    return {
+        "version": version,
+        "tag": tag,
+        "notes": str(data.get("body") or "").strip(),
+        "url": dl_url,
+        "htmlUrl": str(data.get("html_url") or HD_PACK_RELEASES_URL).strip(),
+        "size": int(pack_asset.get("size") or 0),
+        "sha256": sha256_hex,
+        "assetName": str(pack_asset.get("name") or f"gsd-hd-pack-v{version}.zip"),
+    }
+
+
+def safe_extract_texture_zip(zip_path: str, dest_dir: str) -> int:
+    dest_real = os.path.realpath(dest_dir)
+    os.makedirs(dest_real, exist_ok=True)
+    allowed_exts = (".png", ".jpg", ".jpeg")
+    extracted = 0
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            member_name = info.filename
+            if not member_name or member_name.startswith("/") or member_name.startswith("\\"):
+                raise ValueError(f"Unsafe zip entry path: {member_name}")
+            if re.match(r"^[A-Za-z]:", member_name):
+                raise ValueError(f"Absolute zip entry path: {member_name}")
+            if info.is_dir():
+                continue
+            # Reject symlinks
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ValueError(f"Symlink not allowed in texture pack: {member_name}")
+            lower = member_name.lower()
+            is_meta = lower == "pack_info.json" or lower.endswith("/pack_info.json")
+            if not is_meta and not lower.endswith(allowed_exts):
+                continue
+            target_path = os.path.realpath(os.path.join(dest_real, member_name))
+            if target_path == dest_real or not target_path.startswith(dest_real + os.sep):
+                raise ValueError(f"Zip path traversal detected: {member_name}")
+            os.makedirs(os.path.dirname(target_path), exist_ok=True)
+            with zf.open(info, "r") as src, open(target_path, "wb") as dst:
+                shutil.copyfileobj(src, dst, 65536)
+            if not is_meta:
+                extracted += 1
+    return extracted
 
 
 def is_play_exe_running() -> bool:
@@ -313,6 +416,7 @@ LOBBY_PREFS_FILE = os.path.join(PLAY_DATA_DIR, "gsd_lobby_prefs.json")
 ARCADE_SAVES_DIR = os.path.join(PLAY_DATA_DIR, "arcadesaves")
 ARCADE_ROMS_DIR = os.path.join(PLAY_DATA_DIR, "arcaderoms")
 REPLAYS_DIR = os.path.join(PLAY_DATA_DIR, "replays")
+TEXTURES_REPLACEMENTS_DIR = os.path.join(PLAY_DATA_DIR, "textures", "replacements")
 DEFAULT_SAVE_REPLAYS = False
 DEFAULT_MAX_REPLAYS = 20
 REPLAY_MAGIC = b"GSDREP01"
@@ -321,6 +425,8 @@ HASHED_GAMES = frozenset(("gundzaft2", "gundzaft2p", "gundzaft2pf"))
 DEFAULT_GAME = "gundzaft2"
 DONGLE_FILENAME = "gsd1vera.ic002"
 CHD_FILENAME = "gsd1dvd0.chd"
+PS2_MC_MAGIC = b"Sony PS2 Memory Card Format "
+MAX_DONGLE_BYTES = 64 * 1024 * 1024
 DAMAGE_LEVELS = (1, 2, 3, 4)
 DEFAULT_DAMAGE_LEVEL = 2
 TIMER_OPTIONS = (120, 150, 180, 210)
@@ -361,12 +467,145 @@ def get_required_rom_files(game_id: str) -> tuple[str, ...]:
     )
 
 
-def get_missing_rom_files(game_id: str) -> list[str]:
-    return [
-        rel_path
-        for rel_path in get_required_rom_files(game_id)
-        if not os.path.isfile(os.path.join(ARCADE_ROMS_DIR, rel_path))
-    ]
+def _get_local_app_dirs() -> list[str]:
+    dirs: list[str] = []
+    for cand in (APP_DIR, os.getcwd()):
+        if not cand or not os.path.isdir(cand):
+            continue
+        real = os.path.realpath(cand)
+        if not any(os.path.realpath(existing) == real for existing in dirs):
+            dirs.append(cand)
+    return dirs
+
+
+def _get_rom_search_roots(roms_dir: str = ARCADE_ROMS_DIR) -> list[str]:
+    roots: list[str] = []
+
+    def _add(p: str):
+        if not p:
+            return
+        real = os.path.realpath(p)
+        if not any(os.path.realpath(existing) == real for existing in roots):
+            roots.append(p)
+
+    _add(roms_dir)
+    for local_dir in _get_local_app_dirs():
+        _add(os.path.join(local_dir, "arcaderoms"))
+        _add(local_dir)
+    return roots
+
+
+def _list_files_by_ext(dir_path: str, lower_ext: str) -> list[str]:
+    if not dir_path or not os.path.isdir(dir_path):
+        return []
+    try:
+        entries = sorted(os.listdir(dir_path))
+    except OSError:
+        return []
+    matches = []
+    for name in entries:
+        if not name.lower().endswith(lower_ext):
+            continue
+        full = os.path.join(dir_path, name)
+        if os.path.isfile(full):
+            matches.append(full)
+    return matches
+
+
+def _is_valid_ps2_dongle_file(path: str) -> bool:
+    try:
+        size = os.path.getsize(path)
+        if size < 340 or size > MAX_DONGLE_BYTES:
+            return False
+        with open(path, "rb") as f:
+            return f.read(len(PS2_MC_MAGIC)) == PS2_MC_MAGIC
+    except OSError:
+        return False
+
+
+def find_dongle_path(game_id: str, roms_dir: str = ARCADE_ROMS_DIR) -> tuple[str, str] | None:
+    """Return (path, kind) where kind is 'zip' or 'raw' (.ps2 / uncompressed dongle)."""
+    validate_game_id(game_id)
+    roots = _get_rom_search_roots(roms_dir)
+    local_dirs = _get_local_app_dirs()
+
+    # 1. Classic MAME zip (highest priority)
+    zip_name = f"{game_id}.zip"
+    for root in roots:
+        cand = os.path.join(root, zip_name)
+        if os.path.isfile(cand):
+            return (cand, "zip")
+
+    # 2. Raw .ps2 / uncompressed dongle in <root>/<game_id>/, <root>/<game_id>.ps2, or flat in APP_DIR/CWD
+    raw_candidates: list[str] = []
+    for root in roots:
+        sub = os.path.join(root, game_id)
+        raw_candidates.append(os.path.join(sub, DONGLE_FILENAME))
+        raw_candidates.append(os.path.join(root, f"{game_id}.ps2"))
+        raw_candidates.extend(_list_files_by_ext(sub, ".ps2"))
+    for local_dir in local_dirs:
+        raw_candidates.append(os.path.join(local_dir, DONGLE_FILENAME))
+        raw_candidates.extend(_list_files_by_ext(local_dir, ".ps2"))
+
+    seen: set[str] = set()
+    for cand in raw_candidates:
+        if not os.path.isfile(cand):
+            continue
+        real = os.path.realpath(cand)
+        if real in seen:
+            continue
+        seen.add(real)
+        if _is_valid_ps2_dongle_file(cand):
+            return (cand, "raw")
+    return None
+
+
+def find_disc_path(game_id: str, roms_dir: str = ARCADE_ROMS_DIR) -> tuple[str, str] | None:
+    """Return (path, kind) where kind is 'chd' or 'iso'."""
+    validate_game_id(game_id)
+    roots = _get_rom_search_roots(roms_dir)
+    local_dirs = _get_local_app_dirs()
+
+    # 1. Classic CHD (highest priority)
+    for root in roots:
+        cand = os.path.join(root, game_id, CHD_FILENAME)
+        if os.path.isfile(cand):
+            return (cand, "chd")
+    for local_dir in local_dirs:
+        cand = os.path.join(local_dir, CHD_FILENAME)
+        if os.path.isfile(cand):
+            return (cand, "chd")
+
+    # 2. ISO fallback (<stem>.iso or largest *.iso in <root>/<game_id>/ or flat in APP_DIR/CWD)
+    iso_name = os.path.splitext(CHD_FILENAME)[0] + ".iso"
+    for root in roots:
+        sub = os.path.join(root, game_id)
+        exact_iso = os.path.join(sub, iso_name)
+        if os.path.isfile(exact_iso):
+            return (exact_iso, "iso")
+        isos = _list_files_by_ext(sub, ".iso")
+        if isos:
+            largest = max(isos, key=lambda p: os.path.getsize(p))
+            return (largest, "iso")
+    for local_dir in local_dirs:
+        flat_exact = os.path.join(local_dir, iso_name)
+        if os.path.isfile(flat_exact):
+            return (flat_exact, "iso")
+        flat_isos = _list_files_by_ext(local_dir, ".iso")
+        if flat_isos:
+            largest = max(flat_isos, key=lambda p: os.path.getsize(p))
+            return (largest, "iso")
+    return None
+
+
+def get_missing_rom_files(game_id: str, roms_dir: str = ARCADE_ROMS_DIR) -> list[str]:
+    validate_game_id(game_id)
+    missing: list[str] = []
+    if find_dongle_path(game_id, roms_dir=roms_dir) is None:
+        missing.append(f"{game_id}.zip (or {game_id}/*.ps2)")
+    if find_disc_path(game_id, roms_dir=roms_dir) is None:
+        missing.append(f"{os.path.join(game_id, CHD_FILENAME)} (or {game_id}/*.iso)")
+    return missing
 
 
 def get_installed_games() -> list[str]:
@@ -407,6 +646,29 @@ def read_chd_digest(chd_path: str) -> bytes:
     return digest
 
 
+def read_iso_digest(iso_path: str) -> bytes:
+    file_size = os.path.getsize(iso_path)
+    if file_size < 17 * 2048:
+        raise ValueError(f"ISO file is too small: {iso_path}")
+    h = hashlib.sha256()
+    h.update(f"iso:{file_size}:".encode("ascii"))
+    with open(iso_path, "rb") as f:
+        f.seek(16 * 2048)
+        pvd = f.read(4096)
+        if len(pvd) < 6 or pvd[:6] != b"\x01CD001":
+            raise ValueError(f"Invalid ISO9660 header: {iso_path}")
+        h.update(pvd)
+        if file_size <= 65536:
+            f.seek(0)
+            h.update(f.read(file_size))
+        else:
+            for i in range(16):
+                off = ((file_size - 65536) * i) // 15
+                f.seek(off)
+                h.update(f.read(65536))
+    return h.digest()
+
+
 def read_dongle_digest(zip_path: str) -> bytes:
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
@@ -433,16 +695,40 @@ def read_dongle_digest(zip_path: str) -> bytes:
         raise ValueError(f"Corrupt ROM archive {os.path.basename(zip_path)}: {e}") from e
 
 
+def read_raw_dongle_digest(dongle_path: str) -> bytes:
+    size = os.path.getsize(dongle_path)
+    if size < 340 or size > MAX_DONGLE_BYTES:
+        raise ValueError(f"Invalid PS2 dongle file size: {dongle_path}")
+    h = hashlib.sha256()
+    with open(dongle_path, "rb") as f:
+        head = f.read(65536)
+        if len(head) < len(PS2_MC_MAGIC) or head[: len(PS2_MC_MAGIC)] != PS2_MC_MAGIC:
+            raise ValueError(f"Invalid PS2 dongle header: {dongle_path}")
+        h.update(head)
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.digest()
+
+
 def compute_rom_hash(game_id: str, roms_dir: str = ARCADE_ROMS_DIR) -> str:
     validate_game_id(game_id)
-    zip_path = os.path.join(roms_dir, f"{game_id}.zip")
-    chd_path = os.path.join(roms_dir, game_id, CHD_FILENAME)
-    chd_digest = read_chd_digest(chd_path)
-    dongle_digest = read_dongle_digest(zip_path)
+    dongle = find_dongle_path(game_id, roms_dir=roms_dir)
+    disc = find_disc_path(game_id, roms_dir=roms_dir)
+    if dongle is None or disc is None:
+        raise FileNotFoundError(f"Missing ROM files for {game_id}")
+
+    dongle_path, dongle_kind = dongle
+    disc_path, disc_kind = disc
+
+    disc_digest = read_chd_digest(disc_path) if disc_kind == "chd" else read_iso_digest(disc_path)
+    dongle_digest = read_dongle_digest(dongle_path) if dongle_kind == "zip" else read_raw_dongle_digest(dongle_path)
 
     h = hashlib.sha256()
-    h.update(b"chd:")
-    h.update(chd_digest)
+    h.update(b"chd:" if disc_kind == "chd" else b"iso:")
+    h.update(disc_digest)
     h.update(b"|dongle:")
     h.update(dongle_digest)
     return h.hexdigest()[:8]
@@ -1480,6 +1766,62 @@ class PlayQueueController:
             self._terminate_proc()
 
 
+def get_hd_textures_enabled() -> bool:
+    try:
+        if os.path.isfile(CONFIG_XML):
+            root = ET.parse(CONFIG_XML).getroot()
+            pref = root.find("./Preference[@Name='renderer.hdtextures']")
+            if pref is not None:
+                return str(pref.get("Value") or "").strip().lower() == "true"
+    except Exception:
+        pass
+    return False
+
+
+def set_hd_textures_enabled(enabled: bool) -> bool:
+    if os.path.exists(CONFIG_XML):
+        tree = ET.parse(CONFIG_XML)
+        root = tree.getroot()
+    else:
+        os.makedirs(os.path.dirname(CONFIG_XML), exist_ok=True)
+        root = ET.Element("Config")
+        tree = ET.ElementTree(root)
+    set_preference(root, "renderer.hdtextures", "boolean", "true" if enabled else "false")
+    ET.indent(tree, space="\t")
+    tree.write(CONFIG_XML, encoding="utf-8", xml_declaration=False)
+    return bool(enabled)
+
+
+def get_local_texture_pack_status() -> dict:
+    installed_ver = ""
+    file_count = 0
+    total_bytes = 0
+    if os.path.isdir(TEXTURES_REPLACEMENTS_DIR):
+        meta_path = os.path.join(TEXTURES_REPLACEMENTS_DIR, "pack_info.json")
+        if os.path.isfile(meta_path):
+            try:
+                meta = json.loads(open(meta_path, "r", encoding="utf-8").read())
+                if isinstance(meta, dict):
+                    installed_ver = str(meta.get("version") or "").strip()
+            except Exception:
+                pass
+        for dirpath, _dirnames, filenames in os.walk(TEXTURES_REPLACEMENTS_DIR):
+            for fn in filenames:
+                low = fn.lower()
+                if low.endswith((".png", ".jpg", ".jpeg")):
+                    file_count += 1
+                    try:
+                        total_bytes += os.path.getsize(os.path.join(dirpath, fn))
+                    except OSError:
+                        pass
+    return {
+        "installedVersion": installed_ver,
+        "fileCount": file_count,
+        "totalBytes": total_bytes,
+        "enabled": get_hd_textures_enabled(),
+    }
+
+
 def load_saved_prefs() -> dict:
     data = {}
     try:
@@ -1551,6 +1893,9 @@ class LobbyBridge:
         self._update_lock = threading.Lock()
         self._update_info: dict | None = None
         self._update_busy: bool = False
+        self._tex_lock = threading.Lock()
+        self._tex_latest: dict | None = None
+        self._tex_busy: bool = False
 
         self._bind_socket_events()
 
@@ -2443,6 +2788,149 @@ class LobbyBridge:
             return {"ok": True}
         except Exception:
             return {"ok": False}
+
+    def getTexturePackStatus(self):
+        st = get_local_texture_pack_status()
+        with self._tex_lock:
+            st["busy"] = self._tex_busy
+            st["latest"] = dict(self._tex_latest) if self._tex_latest else None
+        st["ok"] = True
+        return st
+
+    def setHdTexturesEnabled(self, payload):
+        enabled = bool((payload or {}).get("enabled", False))
+        try:
+            actual = set_hd_textures_enabled(enabled)
+            return {"ok": True, "enabled": actual}
+        except Exception as e:
+            self._show_dialog("Settings Error", str(e), is_error=True)
+            return {"ok": False, "enabled": get_hd_textures_enabled()}
+
+    def openTexturesFolder(self):
+        try:
+            os.makedirs(TEXTURES_REPLACEMENTS_DIR, exist_ok=True)
+            os.startfile(TEXTURES_REPLACEMENTS_DIR)
+            return {"ok": True}
+        except Exception:
+            return {"ok": False}
+
+    def removeTexturePack(self):
+        with self._tex_lock:
+            if self._tex_busy:
+                return {"ok": False}
+        try:
+            if os.path.isdir(TEXTURES_REPLACEMENTS_DIR):
+                shutil.rmtree(TEXTURES_REPLACEMENTS_DIR)
+            set_hd_textures_enabled(False)
+            self._emit_ui("status", {"text": "HD Texture Pack removed."})
+            return {"ok": True}
+        except Exception as e:
+            self._show_dialog("Uninstall Failed", str(e), is_error=True)
+            return {"ok": False}
+
+    def checkTexturePackUpdate(self):
+        def _check():
+            try:
+                info = fetch_latest_hd_pack_release()
+                with self._tex_lock:
+                    self._tex_latest = info
+                self._emit_ui("texture_pack", {"status": "checked", "latest": info})
+            except Exception as e:
+                self._emit_ui("texture_pack", {"status": "checked", "latest": None, "error": f"Check failed: {e}"})
+
+        threading.Thread(target=_check, daemon=True).start()
+        return {"ok": True}
+
+    def downloadTexturePack(self):
+        with self._tex_lock:
+            if self._tex_busy:
+                return {"ok": False}
+            info = dict(self._tex_latest) if self._tex_latest else None
+            self._tex_busy = True
+
+        def _do_download():
+            work_dir = tempfile.mkdtemp(prefix="gsd_hdpack_")
+            zip_path = os.path.join(work_dir, "hd_pack.zip")
+            stage_dir = os.path.join(work_dir, "stage")
+            try:
+                rel = info or fetch_latest_hd_pack_release()
+                if not rel:
+                    raise RuntimeError("No HD Texture Pack release found on GitHub yet.")
+                with self._tex_lock:
+                    self._tex_latest = rel
+                ver = rel["version"]
+                dl_url = rel["url"]
+                expected_sha256 = rel.get("sha256")
+
+                self._emit_ui("texture_pack", {"status": "downloading", "percent": 0, "message": f"Downloading v{ver}..."})
+                opener = urllib.request.build_opener(_StrictHdPackRedirectHandler())
+                req = urllib.request.Request(dl_url, headers={"User-Agent": f"GSDLobby/{APP_VERSION}"})
+                downloaded = 0
+                last_emit_t = 0.0
+                hasher = hashlib.sha256()
+                with opener.open(req, timeout=60) as resp:
+                    if not is_allowed_hd_pack_url(resp.geturl()):
+                        raise RuntimeError("Blocked unexpected redirect URL during HD pack download.")
+                    total = int(resp.headers.get("Content-Length") or rel.get("size") or 0)
+                    if total > HD_PACK_MAX_BYTES:
+                        raise RuntimeError("HD Texture Pack exceeds maximum allowed size.")
+                    with open(zip_path, "wb") as out_f:
+                        while True:
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            downloaded += len(chunk)
+                            if downloaded > HD_PACK_MAX_BYTES:
+                                raise RuntimeError("HD Texture Pack download exceeded maximum allowed size.")
+                            hasher.update(chunk)
+                            out_f.write(chunk)
+                            now = time.monotonic()
+                            if now - last_emit_t >= 0.15 or (total > 0 and downloaded >= total):
+                                last_emit_t = now
+                                pct = int(downloaded * 100 / total) if total > 0 else 0
+                                dl_mb = downloaded / (1024 * 1024)
+                                tot_mb = total / (1024 * 1024) if total > 0 else 0.0
+                                msg = (
+                                    f"Downloading v{ver}... {pct}% ({dl_mb:.1f} / {tot_mb:.1f} MB)"
+                                    if total > 0
+                                    else f"Downloading v{ver}... ({dl_mb:.1f} MB)"
+                                )
+                                self._emit_ui("texture_pack", {"status": "downloading", "percent": pct, "message": msg})
+
+                if expected_sha256:
+                    actual_sha256 = hasher.hexdigest().lower()
+                    if not hmac.compare_digest(actual_sha256, expected_sha256):
+                        raise RuntimeError("Downloaded HD Texture Pack failed SHA-256 verification.")
+
+                self._emit_ui("texture_pack", {"status": "installing", "percent": 100, "message": f"Extracting v{ver}..."})
+                count = safe_extract_texture_zip(zip_path, stage_dir)
+                if count <= 0:
+                    raise RuntimeError("Archive contained no texture files.")
+
+                meta_path = os.path.join(stage_dir, "pack_info.json")
+                if not os.path.isfile(meta_path):
+                    with open(meta_path, "w", encoding="utf-8") as mf:
+                        json.dump({"version": ver, "fileCount": count}, mf, indent=2)
+
+                os.makedirs(os.path.dirname(TEXTURES_REPLACEMENTS_DIR), exist_ok=True)
+                if os.path.isdir(TEXTURES_REPLACEMENTS_DIR):
+                    shutil.rmtree(TEXTURES_REPLACEMENTS_DIR)
+                shutil.move(stage_dir, TEXTURES_REPLACEMENTS_DIR)
+                set_hd_textures_enabled(True)
+
+                with self._tex_lock:
+                    self._tex_busy = False
+                self._emit_ui("status", {"text": f"Installed HD Texture Pack v{ver} ({count} textures)."})
+                self._emit_ui("texture_pack", {"status": "installed", "message": f"Installed v{ver} ({count} textures) — HD Textures enabled!"})
+            except Exception as e:
+                with self._tex_lock:
+                    self._tex_busy = False
+                self._emit_ui("texture_pack", {"status": "error", "message": f"Failed: {e}"})
+            finally:
+                shutil.rmtree(work_dir, ignore_errors=True)
+
+        threading.Thread(target=_do_download, daemon=True).start()
+        return {"ok": True}
 
     def checkForUpdates(self, payload=None):
         force_show = bool((payload or {}).get("forceShow", False))

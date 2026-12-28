@@ -903,6 +903,98 @@ html, body {
   border-color: rgba(147, 197, 253, 0.7);
 }
 
+.btn-textures {
+  flex: 0 0 auto;
+  background: rgba(20, 184, 166, 0.16);
+  color: #ccfbf1;
+  border: 1px solid rgba(45, 212, 191, 0.45);
+  white-space: nowrap;
+}
+
+.btn-textures:hover:not(:disabled) {
+  background: rgba(20, 184, 166, 0.26);
+  border-color: rgba(94, 234, 212, 0.7);
+}
+
+.btn-textures.has-update {
+  border-color: rgba(251, 191, 36, 0.75);
+  color: #fde68a;
+}
+
+.textures-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.textures-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.textures-label {
+  color: var(--text-muted);
+  flex: 0 0 auto;
+}
+
+.textures-value {
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: right;
+  word-break: break-word;
+}
+
+.textures-notes {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: pre-line;
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+.textures-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(37, 99, 235, 0.12);
+  border: 1px solid rgba(96, 165, 250, 0.35);
+}
+
+.textures-progress-box.textures-error {
+  background: rgba(220, 38, 38, 0.14);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.textures-progress-box.textures-error .textures-progress-text {
+  color: #fecaca;
+}
+
+.textures-progress-text {
+  font-size: 12px;
+  color: #dbeafe;
+}
+
+.textures-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.textures-hint code {
+  font-family: var(--mono);
+  color: var(--text-muted);
+}
+
 .modal-wide {
   max-width: 520px;
 }

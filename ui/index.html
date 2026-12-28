@@ -58,6 +58,7 @@
         <div class="player-action-row">
           <button class="btn btn-primary player-connect-btn" id="connect-btn" type="button">Connect</button>
           <button class="btn btn-replays" id="replays-btn" type="button">&#9654; Replays</button>
+          <button class="btn btn-textures" id="textures-btn" type="button">HD Pack</button>
         </div>
       </section>
 
@@ -178,6 +179,50 @@
       <div class="modal-footer modal-footer-between">
         <span class="replay-controls-hint" id="replay-controls-hint">Controls: &#9664;/&#9654; POV &middot; &#9650;/&#9660; Speed (0.25x&ndash;2x) &middot; Btn 3 Pause &middot; Btn 1 Restart</span>
         <button class="btn btn-primary btn-sm" id="replays-close-btn" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- HD Texture Pack Modal -->
+  <div class="modal-backdrop hidden" id="textures-modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal modal-wide">
+      <div class="modal-header modal-header-row">
+        <span class="modal-title">HD Texture Pack</span>
+        <div class="replay-header-actions">
+          <button class="btn btn-ghost btn-sm hidden" id="textures-folder-btn" type="button">Show Files</button>
+          <button class="btn btn-ghost btn-sm" id="textures-refresh-btn" type="button">Refresh</button>
+          <button class="btn btn-ghost btn-sm" id="textures-close-x" type="button" title="Close">&times;</button>
+        </div>
+      </div>
+      <div class="replay-settings-bar">
+        <label class="checkbox-label">
+          <input type="checkbox" id="hd-textures-checkbox" />
+          <span>Enable HD Textures (Vulkan)</span>
+        </label>
+        <span class="badge badge-muted" id="textures-status-badge">Not installed</span>
+      </div>
+      <div class="textures-body">
+        <div class="textures-row">
+          <span class="textures-label">Installed</span>
+          <span class="textures-value" id="textures-installed-val">Not installed</span>
+        </div>
+        <div class="textures-row">
+          <span class="textures-label">Latest</span>
+          <span class="textures-value" id="textures-latest-val">Checking GitHub...</span>
+        </div>
+        <div class="textures-notes hidden" id="textures-notes"></div>
+        <div class="textures-progress-box hidden" id="textures-progress-box">
+          <div class="textures-progress-text" id="textures-progress-text"></div>
+          <progress class="update-progress" id="textures-progress" max="100" value="0"></progress>
+        </div>
+        <div class="textures-hint">Downloads verified releases from <code>cmlchung/gsd-hd-pack</code> into Play!'s <code>textures/replacements/</code> folder.</div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button class="btn btn-danger btn-sm hidden" id="textures-uninstall-btn" type="button">Uninstall</button>
+        <div class="replay-header-actions">
+          <button class="btn btn-primary btn-sm" id="textures-download-btn" type="button" disabled>Download</button>
+          <button class="btn btn-ghost btn-sm" id="textures-close-btn" type="button">Close</button>
+        </div>
       </div>
     </div>
   </div>
