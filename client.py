@@ -39,7 +39,9 @@ HD_PACK_GITHUB_REPO = "cmlchung/gsd-hd-pack"
 HD_PACK_LATEST_RELEASE_API = f"https://api.github.com/repos/{HD_PACK_GITHUB_REPO}/releases/latest"
 HD_PACK_RELEASE_DOWNLOAD_PREFIX = f"https://github.com/{HD_PACK_GITHUB_REPO}/releases/download/"
 HD_PACK_RELEASES_URL = f"https://github.com/{HD_PACK_GITHUB_REPO}/releases"
-HD_PACK_MAX_BYTES = 1024 * 1024 * 1024  # 1 GiB safety cap
+HD_PACK_MAX_BYTES = 1024 * 1024 * 1024  # 1 GiB compressed safety cap
+HD_PACK_MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB decompressed safety cap
+HD_PACK_MAX_FILES = 5000
 ALLOWED_UPDATE_CDN_HOSTS = {"objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 UPDATE_MAX_BYTES = 150 * 1024 * 1024  # 150 MiB safety cap
 
@@ -162,6 +164,10 @@ def is_allowed_hd_pack_url(url: str) -> bool:
     parsed = urlparse(url)
     if parsed.scheme != "https":
         return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.port not in (None, 443):
+        return False
     host = (parsed.hostname or "").lower()
     if host == "github.com":
         return url.startswith(HD_PACK_RELEASE_DOWNLOAD_PREFIX)
@@ -226,6 +232,7 @@ def safe_extract_texture_zip(zip_path: str, dest_dir: str) -> int:
     os.makedirs(dest_real, exist_ok=True)
     allowed_exts = (".png", ".jpg", ".jpeg")
     extracted = 0
+    total_written = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
         for info in zf.infolist():
             member_name = info.filename
@@ -239,15 +246,24 @@ def safe_extract_texture_zip(zip_path: str, dest_dir: str) -> int:
             if (info.external_attr >> 16) & 0o170000 == 0o120000:
                 raise ValueError(f"Symlink not allowed in texture pack: {member_name}")
             lower = member_name.lower()
-            is_meta = lower == "pack_info.json" or lower.endswith("/pack_info.json")
+            is_meta = lower == "pack_info.json"
             if not is_meta and not lower.endswith(allowed_exts):
                 continue
+            if not is_meta and extracted >= HD_PACK_MAX_FILES:
+                raise ValueError("HD Texture Pack exceeds maximum allowed file count.")
             target_path = os.path.realpath(os.path.join(dest_real, member_name))
             if target_path == dest_real or not target_path.startswith(dest_real + os.sep):
                 raise ValueError(f"Zip path traversal detected: {member_name}")
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
             with zf.open(info, "r") as src, open(target_path, "wb") as dst:
-                shutil.copyfileobj(src, dst, 65536)
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    total_written += len(chunk)
+                    if total_written > HD_PACK_MAX_EXTRACTED_BYTES:
+                        raise ValueError("HD Texture Pack decompressed size exceeds maximum allowed limit.")
+                    dst.write(chunk)
             if not is_meta:
                 extracted += 1
     return extracted
@@ -2897,10 +2913,11 @@ class LobbyBridge:
                                 )
                                 self._emit_ui("texture_pack", {"status": "downloading", "percent": pct, "message": msg})
 
-                if expected_sha256:
-                    actual_sha256 = hasher.hexdigest().lower()
-                    if not hmac.compare_digest(actual_sha256, expected_sha256):
-                        raise RuntimeError("Downloaded HD Texture Pack failed SHA-256 verification.")
+                if not expected_sha256:
+                    raise RuntimeError("HD Texture Pack release is missing a SHA-256 integrity digest.")
+                actual_sha256 = hasher.hexdigest().lower()
+                if not hmac.compare_digest(actual_sha256, expected_sha256):
+                    raise RuntimeError("Downloaded HD Texture Pack failed SHA-256 verification.")
 
                 self._emit_ui("texture_pack", {"status": "installing", "percent": 100, "message": f"Extracting v{ver}..."})
                 count = safe_extract_texture_zip(zip_path, stage_dir)
