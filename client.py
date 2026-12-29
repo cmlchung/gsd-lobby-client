@@ -1265,6 +1265,7 @@ def update_config_xml(
     set_preference(root, "ps2.arcade.replay.romhash", "string", str(replay_rom_hash or ""))
     set_preference(root, "ps2.arcade.replay.playpath", "string", str(replay_play_path or ""))
     set_preference(root, "ui.pausewhenfocuslost", "boolean", "false")
+    set_preference(root, "ps2.limitframerate", "boolean", "true")
 
     ET.indent(tree, space="\t")
     tree.write(CONFIG_XML, encoding="utf-8", xml_declaration=False)
