@@ -40,14 +40,17 @@ def main():
     with open(cfg_file, "w", encoding="utf-8") as f:
         json.dump(cfg, f)
 
+    icon_file = os.path.join("assets", "icon.ico")
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--onefile",
         "--noconsole",
         "--name", "GSDLobby",
+        "--icon", icon_file,
         "--add-data", f"{cfg_file};.",
         "--add-data", "backupram;backupram",
         "--add-data", "ui;ui",
+        "--add-data", f"{icon_file};assets",
         *extra,
         "client.py",
     ]

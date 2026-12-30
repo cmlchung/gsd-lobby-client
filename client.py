@@ -3208,6 +3208,55 @@ Remove-Item -Path $workDir -Recurse -Force -ErrorAction SilentlyContinue
                 pass
 
 
+_WINDOW_HICONS: list[int] = []
+
+
+def _apply_hidpi_window_icon(window, icon_path: str) -> None:
+    if sys.platform != "win32" or not icon_path or not os.path.isfile(icon_path):
+        return
+    try:
+        hwnd = 0
+        native = getattr(window, "native", None)
+        if native is not None:
+            handle = getattr(native, "Handle", None)
+            if handle is not None:
+                hwnd = int(handle.ToInt64()) if hasattr(handle, "ToInt64") else int(handle)
+        if not hwnd:
+            user32 = ctypes.windll.user32
+            user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+            user32.FindWindowW.restype = wintypes.HWND
+            hwnd = int(user32.FindWindowW(None, window.title) or 0)
+        if not hwnd:
+            return
+        user32 = ctypes.windll.user32
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.SendMessageW.argtypes = [
+            wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+        ]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        WM_SETICON = 0x0080
+        ICON_SMALL = 0
+        ICON_BIG = 1
+        big_sz = max(64, int(user32.GetSystemMetrics(11) or 32))
+        sm_sz = max(32, int(user32.GetSystemMetrics(49) or 16))
+        hbig = user32.LoadImageW(None, icon_path, IMAGE_ICON, big_sz, big_sz, LR_LOADFROMFILE)
+        hsmall = user32.LoadImageW(None, icon_path, IMAGE_ICON, sm_sz, sm_sz, LR_LOADFROMFILE)
+        if hbig:
+            _WINDOW_HICONS.append(hbig)
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hbig)
+        if hsmall:
+            _WINDOW_HICONS.append(hsmall)
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hsmall)
+    except Exception:
+        pass
+
+
 def main():
     bridge = LobbyBridge()
     ui_index = resource_path(os.path.join("ui", "index.html"))
@@ -3222,7 +3271,10 @@ def main():
     )
     bridge._attach_window(window)
     window.events.closed += bridge._on_close
-    webview.start()
+    icon_path = resource_path(os.path.join("assets", "icon.ico"))
+    if os.path.isfile(icon_path):
+        window.events.shown += lambda: _apply_hidpi_window_icon(window, icon_path)
+    webview.start(icon=icon_path if os.path.isfile(icon_path) else None)
 
 
 if __name__ == "__main__":
