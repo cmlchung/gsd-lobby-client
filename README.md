@@ -10,7 +10,7 @@ Online netplay lobby for **Mobile Suit Gundam SEED Destiny: Federation vs. Z.A.F
 
 ## Highlights
 
-- **Online 1v1 & 2v2 Netplay (PS2 / System 256):** Automatic cabinet slot (`backupram`) and network setup, with live ping display and disconnect notices.
+- **Online 1v1 & 2v2 Netplay (System 256):** Automatic cabinet slot (`backupram`) and network setup, with live ping display and disconnect notices.
 - **Windows ↔ Android Cross-Play:** Play together across PC and Android phones, tablets, or handhelds — includes an Android gamepad button mapper and auto-hiding virtual pad.
 - **Zero-Setup Relay + Direct P2P:** Play immediately through the built-in UDP relay with no VPN, ZeroTier, or port forwarding (works over mobile data and CGNAT), or use Direct P2P / LAN for minimum latency.
 - **Arcade Queue (up to 8 Players) & Live Shadow Spectating:** Winners stay on, losers rotate to the back of the line, and queued players watch live with POV camera switching (`Left`/`Right` or tap top overlay on Android) without adding lag to active players.
@@ -25,18 +25,18 @@ Online netplay lobby for **Mobile Suit Gundam SEED Destiny: Federation vs. Z.A.F
 
 1. Download and extract the latest `*-windows-x64.zip` from the [Releases](../../releases) page. It bundles both `GSDLobby.exe` and the matching **Play!** emulator (`Play.exe`).
 2. Launch `Play.exe` once to create the `Play Data Files` folder under your `Documents` directory, then close it. *(Keyboard and standard gamepads are auto-configured out of the box using your controller's name; customize bindings anytime under **Options → Controller Manager...**.)*
-3. Press `Win + R`, paste `shell:personal\Play Data Files\arcaderoms`, and press **Enter** to open the folder. Place the game files inside:
-   - `gundzaft2.zip`
-   - `gundzaft2\gsd1dvd0.chd`
+3. Place the game files in **either** your `arcaderoms` folder (`Win + R` → `shell:personal\Play Data Files\arcaderoms`) **or** directly in the same folder as `GSDLobby.exe` and `Play.exe`. Both formats are supported:
+   - **CHD + ZIP (MAME format):** `gundzaft2.zip` and `gundzaft2\gsd1dvd0.chd` *(or `gsd1dvd0.chd` in the same folder)*
+   - **ISO + PS2 format:** `*.iso` and `*.ps2` *(placed either inside `gundzaft2\` or directly in the same folder)*
 
-> **Note:** Keep `GSDLobby.exe` and `Play.exe` together in the extracted folder.
+> **Note:** Keep `GSDLobby.exe` and `Play.exe` together in the extracted folder. If both formats are present, `.zip` + `.chd` takes priority.
 
 ### Android
 
 1. Download and install the latest `*-android-arm64.apk` from the [Releases](../../releases) page (allow installing from unknown sources if prompted). It installs as **Play! GSD** with GSD Lobby built in and can be installed alongside standard **Play!**.
-2. Place the game files in a folder on your device (for example, `Roms/arcaderoms/`):
-   - `gundzaft2.zip`
-   - `gundzaft2/gsd1dvd0.chd` *(or `gsd1dvd0.chd` directly in the same folder)*
+2. Place the game files in a folder on your device (for example, `Roms/arcaderoms/`). Both formats are supported:
+   - **CHD + ZIP (MAME format):** `gundzaft2.zip` and `gundzaft2/gsd1dvd0.chd` *(or `gsd1dvd0.chd` directly in the same folder)*
+   - **ISO + PS2 format:** `*.iso` and `*.ps2` *(placed either inside `gundzaft2/` or directly in the same folder)*
 3. Open **Play! GSD**—it opens directly to the **Lobby** screen. Tap **Add Folder** and grant access to the folder containing your game files.
 4. *(Android 13+)* Allow **Notifications** when prompted in the Lobby. **Play! GSD** shows an ongoing notification with your current room status so Android keeps your lobby connection alive while switching apps.
 5. **Controls (Virtual Pad & Bluetooth/USB Controllers):**
@@ -181,7 +181,7 @@ Netplay requires identical emulator builds across all cabinets to prevent desync
 
 - **Windows — `Play.exe` fails to launch or complains about missing `VCRUNTIME140.dll` / `MSVCP140.dll`**: Install or update to the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe).
 - **Windows — `Play.exe not found`**: Make sure you extracted the entire release zip and kept `GSDLobby.exe` in the same folder as `Play.exe`.
-- **Android — Missing ROM files**: Tap **Add Folder** on the Lobby screen (or side menu) and grant access to the folder containing `gundzaft2.zip` and `gundzaft2/gsd1dvd0.chd`.
+- **Android — Missing ROM files**: Tap **Add Folder** on the Lobby screen (or side menu) and grant access to the folder containing your game files (`gundzaft2.zip` + `gsd1dvd0.chd`, or `*.iso` + `*.ps2`).
 - **Android — Disconnected when switching apps**: Allow **Notifications** for **Play! GSD** so its background lobby service stays active, and set battery usage to **Unrestricted** if your device aggressively kills background apps.
 - **Android — Graphical glitches or black screen**: Open **☰ → Settings → Video Settings → GS Handler** and try switching between **Vulkan** and **OpenGL**.
 - **`Outdated client` or `Outdated Play!` error**: Download the latest release zip *(Windows)* or APK *(Android)* from the [Releases](../../releases) page.
