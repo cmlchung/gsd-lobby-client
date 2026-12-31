@@ -1457,6 +1457,7 @@ class PlayQueueController:
         self._slot: int = 1
         self._sender_id: int = 0
         self._snap_armed: bool = False
+        self._snap_arm_base_id: str | None = None
         self._pending_spectate_cmd: str | None = None
         self._last_spectate_meta: str = ""
         self._last_assign: dict | None = None
@@ -1543,10 +1544,22 @@ class PlayQueueController:
             self._on_client_state("closed", sid)
             self._on_status("Play! closed")
 
-    def set_snap_armed(self, armed: bool):
+    def set_snap_armed(self, armed: bool, base_id: str | None = None):
+        clean_base = str(base_id or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{16}", clean_base):
+            clean_base = None
         with self._lock:
             self._snap_armed = bool(armed)
-        self._send_cmd(f"SNAP_ARM {1 if armed else 0}")
+            self._snap_arm_base_id = clean_base if armed else None
+        if armed and clean_base:
+            self._send_cmd(f"SNAP_ARM 1 {clean_base}")
+        else:
+            self._send_cmd(f"SNAP_ARM {1 if armed else 0}")
+
+    def send_snap_base(self, base_id: str, base_path: str):
+        clean_base = str(base_id or "").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{16}", clean_base) and base_path:
+            self._send_cmd(f"SNAP_BASE {clean_base} {base_path}")
 
     def send_spectate_meta(self, payload: str):
         text = str(payload or "")
@@ -1679,9 +1692,10 @@ class PlayQueueController:
             self._on_client_state("booting", sid)
             with self._lock:
                 armed = self._snap_armed
+                base_id = self._snap_arm_base_id
                 meta = self._last_spectate_meta
             if armed:
-                self._send_cmd("SNAP_ARM 1")
+                self._send_cmd(f"SNAP_ARM 1 {base_id}" if base_id else "SNAP_ARM 1")
             if meta:
                 self._send_cmd(f"SPECTATE_META {meta}")
         elif kind == "ATTRACT_READY":
@@ -1700,9 +1714,10 @@ class PlayQueueController:
             else:
                 with self._lock:
                     armed = self._snap_armed
+                    base_id = self._snap_arm_base_id
                     meta = self._last_spectate_meta
                 if armed:
-                    self._send_cmd("SNAP_ARM 1")
+                    self._send_cmd(f"SNAP_ARM 1 {base_id}" if base_id else "SNAP_ARM 1")
                 if meta:
                     self._send_cmd(f"SPECTATE_META {meta}")
         elif kind == "ACTIVE":
@@ -1713,9 +1728,10 @@ class PlayQueueController:
             self._on_status(f"Active in Cab {slot} — press Start to challenge!")
             with self._lock:
                 armed = self._snap_armed
+                base_id = self._snap_arm_base_id
                 meta = self._last_spectate_meta
             if armed:
-                self._send_cmd("SNAP_ARM 1")
+                self._send_cmd(f"SNAP_ARM 1 {base_id}" if base_id else "SNAP_ARM 1")
             if meta:
                 self._send_cmd(f"SPECTATE_META {meta}")
         elif kind == "STANDBY_READY":
@@ -1749,6 +1765,8 @@ class PlayQueueController:
                     "cab": int(kv.get("cab", "1")),
                     "prod": int(kv.get("prod", "0")),
                     "fed": [int(kv.get(f"fed{i}", "0")) for i in range(4)],
+                    "delta": kv.get("delta", "0") == "1",
+                    "baseId": kv.get("baseId", ""),
                     "path": snap_path,
                 })
         elif kind == "MATCH_END":
@@ -1904,6 +1922,9 @@ class LobbyBridge:
         self._queue_snap_upload_path: str | None = None
         self._queue_snap_socket_id: str | None = None
         self._queue_dl_snap_file: str | None = None
+        self._queue_base_snap_file: str | None = None
+        self._queue_cached_base_id: str | None = None
+        self._queue_base_lock = threading.Lock()
         self._self_member_id: str | None = None
         self._last_damage_level: int = DEFAULT_DAMAGE_LEVEL
         self._last_timer: int = DEFAULT_TIMER
@@ -2080,7 +2101,16 @@ class LobbyBridge:
                 armed = bool(data.get("armed", False))
                 self._queue_snap_upload_path = str(data.get("snapPath") or "") or None
                 self._queue_snap_socket_id = str(data.get("socketId") or "") or self._sio.get_sid()
-                self._queue_ctrl.set_snap_armed(armed)
+                base_id = str(data.get("baseId") or "").strip().lower() or None
+                base_rel = str(data.get("baseSnapPath") or "").strip() or None
+                self._queue_ctrl.set_snap_armed(armed, base_id=base_id)
+                if armed and base_id and base_rel and self._queue_cached_base_id != base_id:
+                    sid_use = self._queue_snap_socket_id
+                    threading.Thread(
+                        target=self._ensure_snap_base,
+                        args=(base_id, base_rel, sid_use),
+                        daemon=True,
+                    ).start()
 
         @self._sio.on("queue_spectate_snap")
         def on_queue_spectate_snap(data):
@@ -2147,6 +2177,70 @@ class LobbyBridge:
     def _push_spectate_meta(self):
         self._queue_ctrl.send_spectate_meta(self._build_spectate_meta())
 
+    def _ensure_snap_base(self, base_id: str, base_rel: str, sid: str) -> bool:
+        if (
+            not re.fullmatch(r"[0-9a-f]{16}", base_id, re.IGNORECASE)
+            or not re.fullmatch(r"/queue-snap/[0-9a-f]{16}\?role=base", base_rel, re.IGNORECASE)
+            or not sid
+            or not SERVER_URL
+        ):
+            return False
+        with self._queue_base_lock:
+            if self._queue_cached_base_id == base_id:
+                return True
+            max_snap_bytes = 32 * 1024 * 1024
+            tmp_path = None
+            try:
+                url = f"{SERVER_URL.rstrip('/')}{base_rel}"
+                req = urllib.request.Request(
+                    url,
+                    method="GET",
+                    headers={
+                        "X-Lobby-Token": LOBBY_SECRET,
+                        "X-Socket-Id": sid,
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    cl = resp.headers.get("Content-Length")
+                    expected_len = int(cl) if (cl and cl.isdigit()) else -1
+                    if expected_len > max_snap_bytes:
+                        return False
+                    fd, tmp_path = tempfile.mkstemp(prefix=f"gsd_base_{base_id}_", suffix=".st")
+                    total = 0
+                    with os.fdopen(fd, "wb") as f:
+                        while True:
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if total > max_snap_bytes:
+                                return False
+                            f.write(chunk)
+                if total == 0 or (expected_len > 0 and total != expected_len):
+                    try:
+                        if tmp_path:
+                            os.remove(tmp_path)
+                    except OSError:
+                        pass
+                    return False
+                old_base = self._queue_base_snap_file
+                self._queue_base_snap_file = tmp_path
+                self._queue_cached_base_id = base_id
+                if old_base and old_base != tmp_path:
+                    try:
+                        os.remove(old_base)
+                    except OSError:
+                        pass
+                self._queue_ctrl.send_snap_base(base_id, tmp_path)
+                return True
+            except Exception:
+                if tmp_path:
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
+                return False
+
     def _on_queue_snap_ready(self, info: dict):
         snap_rel = self._queue_snap_upload_path
         sid = self._queue_snap_socket_id or self._sio.get_sid()
@@ -2159,10 +2253,15 @@ class LobbyBridge:
             or not os.path.isfile(local_path)
         ):
             return
+        is_delta = bool(info.get("delta", False))
+        base_id = str(info.get("baseId") or "").strip().lower()
+        if not is_delta and re.fullmatch(r"[0-9a-f]{16}", base_id):
+            with self._queue_base_lock:
+                self._queue_cached_base_id = base_id
 
         def _upload():
             try:
-                qs = urlencode({
+                params = {
                     "slot": info["slot"],
                     "cab": info["cab"],
                     "prod": info["prod"],
@@ -2170,7 +2269,11 @@ class LobbyBridge:
                     "fed1": info["fed"][1],
                     "fed2": info["fed"][2],
                     "fed3": info["fed"][3],
-                })
+                    "delta": 1 if is_delta else 0,
+                }
+                if re.fullmatch(r"[0-9a-f]{16}", base_id):
+                    params["baseId"] = base_id
+                qs = urlencode(params)
                 url = f"{SERVER_URL.rstrip('/')}{snap_rel}?{qs}"
                 with open(local_path, "rb") as f:
                     body = f.read()
@@ -2184,7 +2287,7 @@ class LobbyBridge:
                         "X-Socket-Id": sid,
                     },
                 )
-                with urllib.request.urlopen(req, timeout=15) as resp:
+                with urllib.request.urlopen(req, timeout=30) as resp:
                     resp.read()
             except Exception:
                 pass
@@ -2205,7 +2308,19 @@ class LobbyBridge:
             or not SERVER_URL
         ):
             return
+        is_delta = bool(data.get("isDelta", False))
+        base_id = str(data.get("baseId") or "").strip().lower()
+        base_rel = str(data.get("baseSnapPath") or "").strip()
+        base_thread = None
+        base_ok = [True]
+        if is_delta and re.fullmatch(r"[0-9a-f]{16}", base_id) and self._queue_cached_base_id != base_id and base_rel:
+            def _fetch_base():
+                base_ok[0] = self._ensure_snap_base(base_id, base_rel, sid)
+            base_thread = threading.Thread(target=_fetch_base, daemon=True)
+            base_thread.start()
+
         max_snap_bytes = 32 * 1024 * 1024
+        tmp_path = None
         try:
             url = f"{SERVER_URL.rstrip('/')}{snap_rel}"
             req = urllib.request.Request(
@@ -2216,26 +2331,40 @@ class LobbyBridge:
                     "X-Socket-Id": sid,
                 },
             )
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=30) as resp:
                 cl = resp.headers.get("Content-Length")
-                if cl and cl.isdigit() and int(cl) > max_snap_bytes:
+                expected_len = int(cl) if (cl and cl.isdigit()) else -1
+                if expected_len > max_snap_bytes:
                     return
-                chunks = []
+                fd, tmp_path = tempfile.mkstemp(prefix="gsd_spec_", suffix=".st")
                 total = 0
-                while True:
-                    chunk = resp.read(65536)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > max_snap_bytes:
-                        return
-                    chunks.append(chunk)
-                blob = b"".join(chunks)
-            if not blob:
+                with os.fdopen(fd, "wb") as f:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > max_snap_bytes:
+                            return
+                        f.write(chunk)
+            if total == 0 or (expected_len > 0 and total != expected_len):
+                try:
+                    if tmp_path:
+                        os.remove(tmp_path)
+                except OSError:
+                    pass
                 return
-            fd, tmp_path = tempfile.mkstemp(prefix="gsd_spec_", suffix=".st")
-            with os.fdopen(fd, "wb") as f:
-                f.write(blob)
+            if base_thread is not None:
+                base_thread.join(timeout=30)
+                if not base_ok[0]:
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
+                    return
+            if not is_delta and re.fullmatch(r"[0-9a-f]{16}", base_id):
+                with self._queue_base_lock:
+                    self._queue_cached_base_id = base_id
             old_tmp = self._queue_dl_snap_file
             self._queue_dl_snap_file = tmp_path
             if old_tmp and old_tmp != tmp_path:
@@ -2251,9 +2380,16 @@ class LobbyBridge:
                 snap_path=tmp_path,
             )
         except Exception:
-            pass
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
     def _on_queue_client_state(self, state: str, sender_id: int):
+        if state in ("closed", "booting"):
+            with self._queue_base_lock:
+                self._queue_cached_base_id = None
         if self._sio.connected and self._current_room is not None:
             try:
                 self._sio.emit("queue_client_state", {"state": state, "senderId": sender_id})
