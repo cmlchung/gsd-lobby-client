@@ -1182,9 +1182,83 @@ def copy_backupram(
     data[BACKUPRAM_CABINET_ID_OFFSET] = slot - 1
     data[BACKUPRAM_CONN_NUM_OFFSET] = room_size - 1
     dest = os.path.join(ARCADE_SAVES_DIR, f"{game_id}.backupram")
+    bak = dest + ".lobby_bak"
     os.makedirs(ARCADE_SAVES_DIR, exist_ok=True)
+    if os.path.isfile(dest) and not os.path.isfile(bak):
+        shutil.copy2(dest, bak)
     with open(dest, "wb") as f:
         f.write(data)
+
+
+_PLAY_LAUNCH_LOCK = threading.Lock()
+_PLAY_LAUNCH_SEQ = 0
+
+
+def restore_backupram(game_id: str):
+    """Restore pre-lobby backupram if backed up; otherwise reset slot/connNum to solo so offline play works."""
+    try:
+        validate_game_id(game_id)
+        dest = os.path.join(ARCADE_SAVES_DIR, f"{game_id}.backupram")
+        bak = dest + ".lobby_bak"
+        if os.path.isfile(bak):
+            os.replace(bak, dest)
+            return
+        if not os.path.isfile(dest):
+            return
+        max_offset = max(BACKUPRAM_CABINET_ID_OFFSET, BACKUPRAM_CONN_NUM_OFFSET)
+        with open(dest, "r+b") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell() <= max_offset:
+                return
+            f.seek(BACKUPRAM_CABINET_ID_OFFSET)
+            f.write(b"\x00")
+            f.seek(BACKUPRAM_CONN_NUM_OFFSET)
+            f.write(b"\x00")
+    except Exception:
+        pass
+
+
+def clear_lobby_config_xml():
+    """Clear ephemeral lobby/replay preferences in config.xml after Play! exits."""
+    try:
+        if not os.path.isfile(CONFIG_XML):
+            return
+        tree = ET.parse(CONFIG_XML)
+        root = tree.getroot()
+        set_preference(root, "ps2.arcade.ethernet.target", "string", "")
+        set_preference(root, "ps2.arcade.ethernet.standby", "boolean", "false")
+        set_preference(root, "ps2.arcade.lobby.ctrlport", "integer", "0")
+        set_preference(root, "ps2.arcade.lobby.ctrltoken", "string", "")
+        set_preference(root, "ps2.arcade.lobby.names", "string", "")
+        set_preference(root, "ps2.arcade.lockstep.delay", "integer", "0")
+        set_preference(root, "ps2.arcade.replay.playpath", "string", "")
+        ET.indent(tree, space="\t")
+        tree.write(CONFIG_XML, encoding="utf-8", xml_declaration=False)
+    except Exception:
+        pass
+
+
+def _begin_play_launch_seq() -> int:
+    global _PLAY_LAUNCH_SEQ
+    with _PLAY_LAUNCH_LOCK:
+        _PLAY_LAUNCH_SEQ += 1
+        return _PLAY_LAUNCH_SEQ
+
+
+def _watch_play_exit_cleanup(proc: subprocess.Popen, launch_seq: int, game_id: str, reset_backupram: bool):
+    def _runner():
+        try:
+            proc.wait()
+        except Exception:
+            return
+        with _PLAY_LAUNCH_LOCK:
+            if _PLAY_LAUNCH_SEQ != launch_seq:
+                return
+            clear_lobby_config_xml()
+            if reset_backupram:
+                restore_backupram(game_id)
+
+    threading.Thread(target=_runner, daemon=True).start()
 
 
 def set_preference(root: ET.Element, name: str, pref_type: str, value: str):
@@ -1300,6 +1374,7 @@ def launch_play(
         )
     if room_size is None:
         room_size = len(targets.split(",")) + 1 if targets else 4
+    launch_seq = _begin_play_launch_seq()
     copy_backupram(slot, room_size, game_id, damage_level=damage_level, timer=timer)
     prefs = load_saved_prefs()
     save_replays = bool(prefs.get("saveReplays", DEFAULT_SAVE_REPLAYS))
@@ -1319,10 +1394,12 @@ def launch_play(
         replay_rom_hash=rom_hash or "",
         replay_play_path="",
     )
-    return subprocess.Popen(
+    proc = subprocess.Popen(
         [PLAY_EXE, "--arcade", game_id],
         cwd=APP_DIR,
     )
+    _watch_play_exit_cleanup(proc, launch_seq, game_id, reset_backupram=True)
+    return proc
 
 
 def resolve_replay_path(file_name: str) -> str:
@@ -2823,6 +2900,7 @@ class LobbyBridge:
                     raise ValueError(
                         f"ROM mismatch for this replay (recorded with {expected_hash}, yours is {actual_hash})."
                     )
+            launch_seq = _begin_play_launch_seq()
             update_config_xml(
                 "",
                 lockstep_delay=0,
@@ -2836,7 +2914,8 @@ class LobbyBridge:
                 replay_rom_hash=expected_hash,
                 replay_play_path=replay_path,
             )
-            subprocess.Popen([PLAY_EXE, "--arcade", game_id], cwd=APP_DIR)
+            proc = subprocess.Popen([PLAY_EXE, "--arcade", game_id], cwd=APP_DIR)
+            _watch_play_exit_cleanup(proc, launch_seq, game_id, reset_backupram=False)
             self._emit_ui("status", {"text": f"Playing replay ({game_id})..."})
             return {"ok": True}
         except Exception as e:
